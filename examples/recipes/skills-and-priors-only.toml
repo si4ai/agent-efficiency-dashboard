@@ -1,0 +1,56 @@
+# Recipe: skills and priors only (no transcripts, 0 LLM tokens).
+#
+# Audits static prompt, skill, and prior files on either cold or long-running
+# setups. Cold agents reload AGENTS.md, CLAUDE.md, rules files, and skills on
+# every fresh session, so static bloat costs tokens every run. Long-running
+# agents add durable memories, personas, and routines that can drift over time.
+#
+# Run:
+#   aed priors-review --config aed.toml
+#   aed priors-review --config aed.toml --json
+#
+# Without transcripts, transcript-based checks (loaded_not_used, unused,
+# recurring_errors) have no events to count; file checks (stale_refs, bloat,
+# duplicates) still run.
+
+[priors]
+heavy_bytes_threshold = 4096
+min_duplicate_line_chars = 32
+stale_days_threshold = 90
+
+# Optional: --help output for the stale_refs check (flags, verbs, paths).
+[priors.help_commands]
+my-tool = ["my-tool", "--help"]
+
+# Optional owner per file glob, reported on each finding.
+[priors.owners]
+"./skills/**" = "skills-owner"
+"./AGENTS.md" = "prompt-owner"
+
+# Cold agent: static instructions reloaded on every fresh session.
+[[priors.agents]]
+id = "cold-agent"
+label = "cold agent"
+project = "cold-agent"
+personas = ["./AGENTS.md", "./CLAUDE.md", "./.cursorrules"]
+skills = ["./skills/**/*.md"]
+
+# Long-running agent: static skills plus durable priors.
+[[priors.agents]]
+id = "standing-agent"
+label = "standing agent"
+project = "standing-agent"
+personas = ["./priors/standing-agent/persona.md"]
+memories = ["./priors/standing-agent/memory.md"]
+skills = ["./skills/**/*.md"]
+routines = ["./priors/standing-agent/routines.md"]
+
+# Optional semantic reviewer for meaning-level checks (conflicts, paraphrased
+# duplicates, anti-rules, expired premises, proxies, ladder classification).
+# A local classifier such as hc costs 0 LLM tokens; an LLM reviewer costs
+# LLM tokens. The command reads aed.semantic_review/1 JSON on stdin and
+# prints a JSON list of findings on stdout.
+# [priors.semantic_reviewer]
+# type = "command"
+# command = ["python", "./reviewers/semantic_review.py"]
+# timeout_seconds = 60

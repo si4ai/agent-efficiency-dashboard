@@ -2,6 +2,13 @@
 
 Declarative agent efficiency and priors-review dashboard with a zero-skill CLI (`aed`).
 
+`aed` is **vendor- and agent-agnostic**: it works with any coding or
+operations agent that writes or exports JSON/JSONL transcripts, command logs,
+or markdown prompt, skill, and prior files. Nothing in `aed` depends on a
+specific vendor, model, or agent platform; you declare where your files and
+commands are in `aed.toml`. Ready-to-copy configs live in
+[`examples/recipes/`](examples/recipes/).
+
 ## the problem
 
 Agent context is finite and noisy. Written rules in personas, memories, and
@@ -60,6 +67,89 @@ plus local SQLite/JSONL history) that:
 - **not a substitute for deterministic engineering:** `aed` identifies which
   prose rules to delete in favor of code checks and measures whether the change
   helped; you still enforce invariants in code.
+
+## cold agents vs. long-running agents (how vendors handle context rot today)
+
+Vendors and teams run agents in two broad patterns, and context rot shows up
+differently in each. `aed` measures both.
+
+### cold (ephemeral) agents
+
+The common vendor pattern today is a fresh session per task: clear the chat
+history, then reload `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, system
+prompts, and skills on every run. A cold start resets *in-session* context
+rot, because nothing carries over from the previous conversation. **It does
+not fix static prompt and skill bloat.** Overlapping skills, stale file and
+tool references, unused instructions, and prose rules that belong in linters
+or CLI `--help` are loaded again on every fresh session, so they still burn
+tokens and dilute attention every single time.
+
+What to examine: the static prompt and skill files themselves. Use
+`aed priors-review` on those files (see
+[`examples/recipes/skills-and-priors-only.toml`](examples/recipes/skills-and-priors-only.toml))
+and cold-run transcripts to see how often each skill is loaded and used.
+
+### long-running (persistent) agents
+
+Standing desks, persistent bots with durable memory, and multi-day threads
+accumulate priors, skills, routines, and memories across sessions. They suffer
+from **both** static skill and prompt bloat **and** longitudinal *priors
+pollution*: stale memories, expired premises, anti-rules patched on top of
+older rules, loaded-not-used skills, and recurring friction that drifts
+silently across weeks.
+
+What to examine: the same static skill and prompt files, **plus** the durable
+priors (personas, memories, routines) and the transcript and command-log
+history that shows recurring errors, poll and repeat loops, and wasted wakes
+over time.
+
+### why aed examines both
+
+`aed` treats skills, prompts, durable priors, transcripts, command logs, and
+outcome metrics as one measurable system:
+
+- static files (prompts, rules, skills) are checked for stale references,
+  bloat, exact duplicates, and unused or loaded-not-used skills, which
+  matters for cold and long-running agents alike;
+- durable priors are checked the same way, and transcript history adds
+  recurring normalized errors and drift across the review window;
+- outcomes (merged changes, CI pass rates, releases) show whether a cleanup
+  actually helped.
+
+All of these checks in the deterministic pass run at 0 LLM tokens. An optional
+`SemanticReviewer` hook (`[priors.semantic_reviewer]`, backed by a local
+classifier such as `hc` or by an LLM script) covers meaning-level checks such
+as conflicts, paraphrased duplicates, anti-rules, and expired premises.
+
+## data flow and token cost
+
+1. **collect** (`aed refresh`, cursor-based and incremental): 0 LLM tokens
+   for local files and CLIs (`transcripts`, `command_logs`, `jsonl`,
+   `csv`, `command`). Only when a cloud platform keeps transcripts
+   off-host is a small export step needed first, writing the incremental
+   JSON/JSONL window straight to a local folder.
+2. **deterministic analysis**: 0 LLM tokens. Pure Python computes per-entity
+   metrics, groups normalized error signatures, finds poll and repeat loops,
+   computes before/after diffs (`aed diff`), and runs the mechanical
+   `aed priors-review` checks.
+3. **optional semantic review**: 0 LLM tokens with a local classifier such as
+   `hc`; LLM tokens are spent only when an LLM reviewer is configured.
+4. **render and read**: 0 LLM tokens to render
+   (`aed render --format mermaid`). Humans or agents read the compact
+   (about 1 KB) `aed brief` and `aed drags` tables.
+
+## recipes
+
+[`examples/recipes/`](examples/recipes/) has copy-and-adapt configs:
+
+- `local-agent-transcripts.toml`: local JSON/JSONL transcript globs plus
+  prompt and skill paths (0 LLM tokens end to end).
+- `exported-cloud-transcripts.toml`: exported cloud transcripts plus local
+  command logs and priors/skills paths.
+- `github-outcomes.toml`: `gh` `command` collectors for merged pull
+  requests, CI pass rate, and releases.
+- `skills-and-priors-only.toml`: static prompt, skill, and prior audit with
+  no transcripts.
 
 ## zero-skill CLI
 

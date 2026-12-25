@@ -1,0 +1,134 @@
+# Recipe: github outcomes (0 LLM tokens).
+#
+# Collects merged pull requests, workflow run results, and releases with the
+# github cli (gh). Each command prints JSON, which aed maps to metrics.
+# Requires gh to be installed and authenticated for the target repository.
+#
+# Authentication: gh uses GH_TOKEN (or GITHUB_TOKEN) from the environment.
+# To mint a fresh token on every refresh, set token_command to a helper that
+# prints a token on stdout; aed puts it in the variable named by token_env
+# (default GH_TOKEN). Example:
+#   token_command = ["./bin/gh-token-helper"]
+#   token_env = "GH_TOKEN"
+#
+# Replace owner/repo with the target repository, then run:
+#   aed refresh --config aed.toml
+#   aed entities --config aed.toml
+
+[defaults]
+diff_window = "7d"
+
+# Merged pull requests, attributed per author (map logins to roles below).
+[[collectors]]
+name = "merged-prs"
+type = "command"
+project = "repo"
+command = ["gh", "pr", "list", "-R", "owner/repo", "--state", "merged", "--limit", "200", "--json", "number,mergedAt,author,title"]
+project_field = "author.login"
+project_map = { "builder-bot" = "builder", "release-bot" = "release" }
+id_field = "number"
+timestamp_field = "mergedAt"
+cursor_field = "mergedAt"
+dims = ["title"]
+# token_command = ["./bin/gh-token-helper"]
+
+  [[collectors.metrics]]
+  name = "merged_prs"
+  unit = "prs"
+
+# Completed workflow runs: ci_runs counts runs, ci_passed is 1 per success.
+# The mean of ci_passed is the pass rate.
+[[collectors]]
+name = "ci-runs"
+type = "command"
+project = "repo"
+command = ["gh", "run", "list", "-R", "owner/repo", "--status", "completed", "--limit", "200", "--json", "databaseId,conclusion,createdAt,workflowName,headBranch"]
+id_field = "databaseId"
+timestamp_field = "createdAt"
+cursor_field = "createdAt"
+dims = ["workflowName", "headBranch"]
+# token_command = ["./bin/gh-token-helper"]
+
+  [[collectors.metrics]]
+  name = "ci_runs"
+  unit = "runs"
+
+  [[collectors.metrics]]
+  name = "ci_passed"
+  field = "conclusion"
+  equals = "success"
+  unit = "runs"
+
+# Published releases (drafts excluded).
+[[collectors]]
+name = "releases"
+type = "command"
+project = "repo"
+command = ["gh", "release", "list", "-R", "owner/repo", "--limit", "100", "--json", "tagName,publishedAt,isDraft,isPrerelease"]
+id_field = "tagName"
+timestamp_field = "publishedAt"
+cursor_field = "publishedAt"
+dims = ["tagName"]
+# token_command = ["./bin/gh-token-helper"]
+
+  [[collectors.where]]
+  field = "isDraft"
+  equals = false
+
+  [[collectors.metrics]]
+  name = "releases"
+  unit = "releases"
+
+[metrics.merged_prs]
+direction = "higher_is_better"
+unit = "prs"
+drag = false
+description = "merged pull requests"
+
+[metrics.ci_passed]
+direction = "higher_is_better"
+unit = "runs"
+drag = false
+description = "workflow runs that concluded with success"
+
+[metrics.releases]
+direction = "higher_is_better"
+unit = "releases"
+drag = false
+description = "published releases"
+
+[[entities]]
+id = "builder"
+label = "builder"
+kind = "agent"
+project = "builder"
+
+  [[entities.outcomes]]
+  id = "merged_prs"
+  label = "merged pull requests"
+  metric = "merged_prs"
+  stat = "sum"
+  direction = "higher_is_better"
+  unit = "prs"
+
+[[entities]]
+id = "release"
+label = "release"
+kind = "agent"
+project = "release"
+
+  [[entities.outcomes]]
+  id = "releases"
+  label = "published releases"
+  metric = "releases"
+  stat = "sum"
+  direction = "higher_is_better"
+  unit = "releases"
+
+[[overall]]
+id = "ci_pass_rate"
+label = "ci pass rate"
+metric = "ci_passed"
+stat = "mean"
+direction = "higher_is_better"
+unit = "ratio"

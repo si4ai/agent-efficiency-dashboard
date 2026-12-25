@@ -1,0 +1,90 @@
+# Recipe: exported cloud transcripts (export step, then 0 LLM tokens).
+#
+# For cloud-hosted multi-agent platforms that keep transcripts off the machine
+# where aed runs. A scheduled job first exports only the new (incremental)
+# window of each agent's transcript as JSON or JSONL into a local folder, then
+# aed collects and analyzes those files locally. Keep the export writing
+# straight to disk so no agent reads the raw transcripts.
+#
+# Expected layout (one file per agent or role):
+#   ./exports/transcripts/agent-alpha.jsonl
+#   ./exports/transcripts/agent-beta.jsonl
+#
+# Then run:
+#   aed refresh --config aed.toml
+#   aed brief --config aed.toml
+#   aed drags --config aed.toml
+#   aed priors-review --config aed.toml
+
+[defaults]
+diff_window = "24h"
+min_samples = 3
+drag_limit = 10
+
+[[collectors]]
+name = "exported-transcripts"
+type = "transcripts"
+project = "agent-alpha"
+path = "./exports/transcripts/*.jsonl"
+# File stem -> project, so each exported agent lands on its own entity.
+project_map = { "agent-alpha" = "agent-alpha", "agent-beta" = "agent-beta" }
+
+# Local command run logs (plain log files or JSON run histories).
+[[collectors]]
+name = "local-command-logs"
+type = "command_logs"
+project = "agent-alpha"
+path = "./exports/command-logs/*"
+over_bytes_threshold = 16384
+
+[[entities]]
+id = "agent-alpha"
+label = "agent alpha"
+kind = "agent"
+project = "agent-alpha"
+
+[[entities]]
+id = "agent-beta"
+label = "agent beta"
+kind = "agent"
+project = "agent-beta"
+
+[[overall]]
+id = "result_chars"
+label = "tool result characters"
+metric = "result_chars"
+stat = "sum"
+direction = "lower_is_better"
+unit = "chars"
+
+[[overall]]
+id = "wakes_nothing_to_do"
+label = "wakes with nothing to do"
+metric = "wakes_nothing_to_do"
+stat = "sum"
+direction = "lower_is_better"
+unit = "wakes"
+
+[priors]
+heavy_bytes_threshold = 4096
+recurring_error_threshold = 3
+stale_days_threshold = 90
+
+# Long-running agents: review static skills and prompts plus durable priors.
+[[priors.agents]]
+id = "agent-alpha"
+label = "agent alpha"
+project = "agent-alpha"
+personas = ["./priors/agent-alpha/persona.md"]
+memories = ["./priors/agent-alpha/memory.md"]
+skills = ["./priors/skills/**/*.md"]
+routines = ["./priors/agent-alpha/routines.md"]
+
+[[priors.agents]]
+id = "agent-beta"
+label = "agent beta"
+project = "agent-beta"
+personas = ["./priors/agent-beta/persona.md"]
+memories = ["./priors/agent-beta/memory.md"]
+skills = ["./priors/skills/**/*.md"]
+routines = ["./priors/agent-beta/routines.md"]

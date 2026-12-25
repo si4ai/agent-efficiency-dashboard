@@ -1,0 +1,70 @@
+# Recipe: local agent transcripts (0 LLM tokens end to end).
+#
+# For any coding or operations agent that writes JSON or JSONL transcripts to
+# a local folder (for example claude code, codex, or cursor cli). Copy this
+# file to aed.toml, edit the paths, then run:
+#   aed refresh --config aed.toml
+#   aed brief --config aed.toml
+#   aed priors-review --config aed.toml
+#
+# Collection, analysis, and rendering are plain local file reads and Python.
+
+[defaults]
+diff_window = "24h"
+min_samples = 3
+drag_limit = 10
+
+[[collectors]]
+name = "local-transcripts"
+type = "transcripts"
+project = "agent-alpha"
+# One file, a folder of .json/.jsonl files, or a glob.
+path = "./transcripts/*.jsonl"  # a folder path also works (top-level .json/.jsonl files)
+# Optional: map a transcript file stem to a project (agent or role) name.
+# project_map = { "session-agent-alpha" = "agent-alpha", "session-agent-beta" = "agent-beta" }
+# Optional: regex that marks polling or waiting tool calls.
+# poll_pattern = "\\bsleep\\s+\\d|--watch\\b"
+
+[[entities]]
+id = "agent-alpha"
+label = "agent alpha"
+kind = "agent"
+project = "agent-alpha"
+
+[[overall]]
+id = "tool_calls"
+label = "tool calls"
+metric = "tool_calls"
+stat = "sum"
+direction = "lower_is_better"
+unit = "calls"
+
+[[overall]]
+id = "failed_results"
+label = "failed results"
+metric = "failed_results"
+stat = "sum"
+direction = "lower_is_better"
+unit = "results"
+
+[metrics.skill_loads]
+direction = "lower_is_better"
+unit = "loads"
+description = "skill loads in transcripts"
+
+[priors]
+heavy_bytes_threshold = 4096
+recurring_error_threshold = 3
+stale_days_threshold = 90
+
+# Static prompt and skill files, reviewed for both cold and long-running agents.
+[[priors.agents]]
+id = "agent-alpha"
+label = "agent alpha"
+project = "agent-alpha"
+personas = ["./AGENTS.md", "./CLAUDE.md"]
+skills = ["./skills/**/*.md"]
+
+# Optional: --help output used by the stale_refs check.
+# [priors.help_commands]
+# my-tool = ["my-tool", "--help"]
