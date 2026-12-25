@@ -31,14 +31,14 @@ def _collect(tmp_path: Path, payload: object, name: str = "tx.json"):
 def test_compact_recs_shape_extracts_tool_skill_and_failure_metrics(tmp_path: Path) -> None:
     payload = [
         {"p": 1, "k": "text", "n": "", "role": "user", "len": 40, "trig": "routine"},
-        {"p": 2, "k": "use", "n": "Skill", "role": "assistant", "len": 30, "skill": "desk-helper"},
-        {"p": 3, "k": "result", "n": "Skill", "role": "tool", "len": 900, "exit": [], "flags": []},
-        {"p": 4, "k": "use", "n": "Shell", "role": "assistant", "len": 50, "cmd": json.dumps({"command": "desk-helper run"})},
-        {"p": 5, "k": "result", "n": "Shell", "role": "tool", "len": 120, "exit": [1], "flags": ["shell_nonzero", "traceback"]},
-        {"p": 6, "k": "use", "n": "Shell", "role": "assistant", "len": 20, "cmd": json.dumps({"command": "sleep 5"})},
-        {"p": 7, "k": "result", "n": "Shell", "role": "tool", "len": 10, "exit": [0], "flags": ["truncated"]},
-        {"p": 8, "k": "use", "n": "Shell", "role": "assistant", "len": 20, "cmd": json.dumps({"command": "sleep 5"})},
-        {"p": 9, "k": "result", "n": "Shell", "role": "tool", "len": 10, "exit": [], "flags": []},
+        {"p": 2, "k": "use", "n": "skill", "role": "assistant", "len": 30, "skill": "desk-helper"},
+        {"p": 3, "k": "result", "n": "skill", "role": "tool", "len": 900, "exit": [], "flags": []},
+        {"p": 4, "k": "use", "n": "shell_tool", "role": "assistant", "len": 50, "cmd": json.dumps({"command": "desk-helper run"})},
+        {"p": 5, "k": "result", "n": "shell_tool", "role": "tool", "len": 120, "exit": [1], "flags": ["shell_nonzero", "traceback"]},
+        {"p": 6, "k": "use", "n": "shell_tool", "role": "assistant", "len": 20, "cmd": json.dumps({"command": "sleep 5"})},
+        {"p": 7, "k": "result", "n": "shell_tool", "role": "tool", "len": 10, "exit": [0], "flags": ["truncated"]},
+        {"p": 8, "k": "use", "n": "shell_tool", "role": "assistant", "len": 20, "cmd": json.dumps({"command": "sleep 5"})},
+        {"p": 9, "k": "result", "n": "shell_tool", "role": "tool", "len": 10, "exit": [], "flags": []},
         {"p": 10, "k": "text", "n": "", "role": "assistant", "len": 12},
     ]
     res, counts = _collect(tmp_path, payload)
@@ -65,14 +65,14 @@ def test_compact_run_map_keeps_nothing_to_do_wakes(tmp_path: Path) -> None:
             "excerpt": "routine wake reported=nothing_to_do",
             "recs": [
                 {"p": 1, "k": "text", "n": "", "role": "user", "len": 10},
-                {"p": 2, "k": "use", "n": "Shell", "role": "assistant", "len": 5, "cmd": "{\"command\":\"ls\"}"},
-                {"p": 3, "k": "result", "n": "Shell", "role": "tool", "len": 7, "exit": [], "flags": []},
+                {"p": 2, "k": "use", "n": "shell_tool", "role": "assistant", "len": 5, "cmd": "{\"command\":\"ls\"}"},
+                {"p": 3, "k": "result", "n": "shell_tool", "role": "tool", "len": 7, "exit": [], "flags": []},
             ],
         },
         "run-2": {
             "at": "2026-12-25T11:00:00Z",
             "excerpt": "reported=done",
-            "recs": [{"p": 1, "k": "use", "n": "Read", "role": "assistant", "len": 5}],
+            "recs": [{"p": 1, "k": "use", "n": "read_tool", "role": "assistant", "len": 5}],
         },
     }
     _, counts = _collect(tmp_path, payload)
@@ -89,7 +89,7 @@ def test_nested_chat_blocks_tool_use_and_tool_result(tmp_path: Path) -> None:
             "timestamp": "2026-12-25T10:00:01Z",
             "message": {
                 "role": "assistant",
-                "content": [{"type": "tool_use", "id": "a", "name": "Skill", "input": {"skill": "review-kit"}}],
+                "content": [{"type": "tool_use", "id": "a", "name": "skill", "input": {"skill": "review-kit"}}],
             },
         },
         {
@@ -104,7 +104,7 @@ def test_nested_chat_blocks_tool_use_and_tool_result(tmp_path: Path) -> None:
             "type": "assistant",
             "message": {
                 "role": "assistant",
-                "content": [{"type": "tool_use", "id": "b", "name": "Bash", "input": {"command": "make"}}],
+                "content": [{"type": "tool_use", "id": "b", "name": "bash_tool", "input": {"command": "make"}}],
             },
         },
         {
@@ -116,7 +116,7 @@ def test_nested_chat_blocks_tool_use_and_tool_result(tmp_path: Path) -> None:
                         "type": "tool_result",
                         "tool_use_id": "b",
                         "is_error": True,
-                        "content": "Traceback (most recent call last):\n  boom",
+                        "content": "traceback (most recent call last):\n  boom",
                     }
                 ],
             },
@@ -125,7 +125,7 @@ def test_nested_chat_blocks_tool_use_and_tool_result(tmp_path: Path) -> None:
     res, counts = _collect(tmp_path, rows, name="nested.jsonl")
     assert counts["tool_calls"] == 2
     assert counts["skill_loads"] == 1
-    assert counts["result_chars"] == len("skill body") + len("Traceback (most recent call last):\n  boom")
+    assert counts["result_chars"] == len("skill body") + len("traceback (most recent call last):\n  boom")
     assert counts["skill_result_chars"] == len("skill body")
     assert counts["failed_results"] == 1
     assert counts["wakes"] == 1
@@ -160,7 +160,7 @@ def test_flat_event_shape_still_supported(tmp_path: Path) -> None:
             "at": "2026-12-25T10:00:00Z",
             "recs": [
                 {"t": "user"},
-                {"t": "tu", "n": "Shell", "cmd": "ls"},
+                {"t": "tu", "n": "shell_tool", "cmd": "ls"},
                 {"t": "tr", "ch": 50, "err": True, "content": "bad"},
             ],
         }
@@ -173,11 +173,11 @@ def test_flat_event_shape_still_supported(tmp_path: Path) -> None:
 
 
 def test_normalize_record_is_vendor_neutral() -> None:
-    assert [e["t"] for e in normalize_record({"k": "use", "role": "assistant", "n": "Shell"})] == ["tu"]
-    assert [e["t"] for e in normalize_record({"k": "result", "role": "tool", "n": "Shell"})] == ["tr"]
+    assert [e["t"] for e in normalize_record({"k": "use", "role": "assistant", "n": "shell_tool"})] == ["tu"]
+    assert [e["t"] for e in normalize_record({"k": "result", "role": "tool", "n": "shell_tool"})] == ["tr"]
     assert [e["t"] for e in normalize_record({"k": "text", "role": "user"})] == ["user"]
     assert normalize_record({"k": "text", "role": "assistant"})[0].get("t") is None
     blocks = normalize_record(
-        {"role": "assistant", "content": [{"type": "text", "text": "x"}, {"type": "tool_use", "name": "Read"}]}
+        {"role": "assistant", "content": [{"type": "text", "text": "x"}, {"type": "tool_use", "name": "read_tool"}]}
     )
     assert [e["t"] for e in blocks] == ["tu"]
