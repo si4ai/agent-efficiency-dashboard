@@ -1,17 +1,72 @@
 # agent-efficiency-dashboard
 
-Declarative agent token efficiency and priors review dashboard with a zero-skill CLI (`aed`).
+Declarative agent efficiency and priors-review dashboard with a zero-skill CLI (`aed`).
 
-Agents spend tokens, wakes and retries on overhead: noisy wakes, bloated skills,
-stale references, redundant tool calls and retry loops. `aed` collects metrics
-from transcripts, command logs, JSONL/CSV files and JSON commands into a durable
-local history, audits agent skills and priors quantitatively, stamps changes as
-experiment markers, and computes before/after diffs and ranked drags.
+## the problem
+
+Agent context is finite and noisy. Written rules in personas, memories, and
+skills are soft constraints: as prose accumulates, it suffers from instruction
+dilution (attention dilution / context rot), burns tokens on every turn, and
+can be ignored or talked around. Prohibitive "do not do X" rules also invite
+the waluigi effect -- priming the exact failure mode you tried to forbid.
+
+Meanwhile, agents spend tokens, wakes, and retries on recurring overhead:
+noisy wakes, bloated or loaded-not-used skills, stale flag and path references,
+redundant tool calls, and retry loops.
+
+## our stance
+
+- **checks over rules:** prefer deterministic code (schemas, tests, CI gates,
+  self-correcting CLIs) that costs zero model tokens over prose rules. Walk the
+  **replacement ladder** in order:
+  1. Make the wrong move impossible.
+  2. Else make it fail loudly.
+  3. Else make the right move the default.
+  4. Else write one testable sentence in one place.
+- **orthogonal checks:** add checks that catch failure modes the author's own
+  tests miss instead of duplicating existing checks.
+- **positive priors over anti-rules:** when a written prior is still needed,
+  state the move to make rather than the move to avoid.
+- **outcomes over proxies:** measure whether a change actually reduced waste or
+  improved entity outcomes instead of optimizing stand-in metrics.
+- **zero-skill tools:** move tool usage out of static skill files into
+  self-describing `--help` and self-correcting error messages so an agent needs
+  at most one retry without loading a skill.
+
+## what this project is
+
+`aed` is a local, declarative measurement and priors-review loop (`aed.toml`
+plus local SQLite/JSONL history) that:
+
+- collects telemetry from agent transcripts, command logs, JSONL/CSV files, and
+  JSON commands into a durable local history;
+- ranks token, retry, wake, and skill-load drags overall and per entity;
+- runs a quantitative priors and skills review (`aed priors-review`) against
+  collected metrics, emitting replacement-ladder findings and zero-skill
+  retirement verdicts;
+- stamps changes as experiment markers (`aed mark`) and computes before/after
+  diffs (`aed diff`) to verify that fixes worked.
+
+## what this project is not
+
+- **not an LLM guardrail, prompt rewriter, or agent-reviewing-agents judge:**
+  using another model to police soft rules burns tokens instead of fixing root
+  causes.
+- **not a model benchmark, eval harness, or billing/cost-accounting tool:** it
+  measures operational agent overhead and outcomes, not model leaderboard
+  scores or vendor invoices.
+- **not a hosted telemetry SaaS or trace ingestion server:** everything runs
+  locally against files and commands you declare in `aed.toml`.
+- **not a substitute for deterministic engineering:** `aed` identifies which
+  prose rules to delete in favor of code checks and measures whether the change
+  helped; you still enforce invariants in code.
+
+## zero-skill CLI
 
 No skill file is needed: every command's `--help` includes copy-pasteable
-examples, defaults and precedence, and every usage/config error returns
-structured JSON on stderr naming valid options, typo suggestions and an example
-fix command.
+examples, defaults, and precedence, and every usage or config error returns
+structured JSON on stderr naming valid options, typo suggestions, and an
+example fix command.
 
 ## install
 
@@ -43,10 +98,10 @@ Precedence: CLI flags > environment (`$AED_CONFIG`, `$AED_DATA_DIR`) > `aed.toml
 
 ## outputs
 
-- **Dynamic Markdown + Mermaid** (`aed render --format mermaid`): portable GitHub-flavored Markdown with `pie` waste breakdown, `xychart-beta` top drags chart, `flowchart` efficiency/review loop, and tables.
-- **Compact Markdown** (default for `brief`, `drags`, `diff`, `entities`, `priors-review`): minimal tables for agent context.
+- **dynamic markdown + mermaid** (`aed render --format mermaid`): portable GitHub-flavored Markdown with `pie` waste breakdown, `xychart-beta` top drags chart, `flowchart` efficiency/review loop, and tables.
+- **compact markdown** (default for `brief`, `drags`, `diff`, `entities`, `priors-review`): minimal tables for agent context.
 - **JSON** (`--json` or `--format json`): deterministic structured output for slicing and automation.
-- **Dashboard payload** (`aed export`): writes `latest.json` for interactive pages or web UIs.
+- **dashboard payload** (`aed export`): writes `latest.json` for interactive pages or web UIs.
 
 ## built-in collectors
 
@@ -60,10 +115,10 @@ Precedence: CLI flags > environment (`$AED_CONFIG`, `$AED_DATA_DIR`) > `aed.toml
 
 ## generic priors and skills review
 
-`aed priors-review` evaluates agent personas, memories, skills and routines
+`aed priors-review` evaluates agent personas, memories, skills, and routines
 against collected transcript metrics with zero team-specific coupling:
 
-- **High-signal checks first:** stale references (flags, verbs, or paths missing from `--help` or the tree), loaded-not-used skills, and recurring errors keyed on normalized error strings across sessions.
-- **Noise control:** bloat ranked by `bytes * loads`, fuzzy duplicates marked `candidate` unless imperative + object match, and `(window, n)` + `low_n` attached to findings.
-- **Zero-skill retirement gate (`--retire`):** verifies `--help`/error coverage, lists leftover policy lines, and checks paired cold A/B runs (`>=3` runs each, equal success, `<=1` retry with error naming the fix).
+- **high-signal checks first:** stale references (flags, verbs, or paths missing from `--help` or the tree), loaded-not-used skills, and recurring errors keyed on normalized error strings across sessions.
+- **noise control:** bloat ranked by `bytes * loads`, fuzzy duplicates marked `candidate` unless imperative + object match, and `(window, n)` + `low_n` attached to findings.
+- **zero-skill retirement gate (`--retire`):** verifies `--help`/error coverage, lists leftover policy lines, and checks paired cold A/B runs (`>=3` runs each, equal success, `<=1` retry with error naming the fix).
 - **JSON-first findings:** stable `id`, `check`, `location`, `excerpt`, `evidence`, `ladder_tier`, imperative `action`, `estimated_bytes_saved`, `low_n`, `owner` from `aed.toml` globs, `status` (`new|persisting|fixed`), and `adds_prose`.
