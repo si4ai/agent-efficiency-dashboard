@@ -1,0 +1,127 @@
+name: ci
+
+on:
+  push:
+    branches: ["main", "release/**"]
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  merge_group:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pytest:
+    name: pytest (${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Run unit and integration tests
+        run: pytest -n 1
+
+  package:
+    name: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade pip
+          pip install build twine
+          python -m build
+      - name: Check distribution metadata
+        run: twine check dist/*
+      - name: Smoke test the installed wheel and CLI
+        run: |
+          python -m venv /tmp/aed-smoke
+          /tmp/aed-smoke/bin/pip install dist/*.whl
+          cd /tmp
+          /tmp/aed-smoke/bin/aed --help
+          /tmp/aed-smoke/bin/aed brief --help
+          /tmp/aed-smoke/bin/aed priors-review --help
+          /tmp/aed-smoke/bin/aed render --help
+
+  hygiene:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: si4ai/.github/.github/workflows/hygiene.yml@01a85e5f5415e6682930eecc1485723719c457df
+    with:
+      strict: true
+
+  hidden_code:
+    permissions:
+      contents: read
+    uses: si4ai/.github/.github/workflows/hidden_code.yml@01a85e5f5415e6682930eecc1485723719c457df
+
+  pack:
+    permissions:
+      contents: read
+    uses: si4ai/.github/.github/workflows/pack.yml@01a85e5f5415e6682930eecc1485723719c457df
+    with:
+      dist_name: agent-efficiency-dashboard
+      cli: aed
+      packages: agent_efficiency_dashboard
+      src: src
+      strict: false
+      install_deps: true
+
+  pr_text:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: si4ai/.github/.github/workflows/pr_text.yml@01a85e5f5415e6682930eecc1485723719c457df
+
+  codeql:
+    permissions:
+      contents: read
+      security-events: write
+    uses: si4ai/.github/.github/workflows/codeql.yml@01a85e5f5415e6682930eecc1485723719c457df
+
+  ci_gate:
+    name: ci_gate
+    runs-on: ubuntu-latest
+    if: always()
+    needs: [pytest, package, hygiene, hidden_code, pack, pr_text, codeql]
+    steps:
+      - name: Check required jobs
+        env:
+          NEEDS_JSON: ${{ toJson(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          bad = [k for k, v in needs.items() if v.get("result") not in ("success", "skipped")]
+          if bad:
+              print("failing jobs:", ", ".join(bad))
+              sys.exit(1)
+          print("all required jobs passed")
+          PY

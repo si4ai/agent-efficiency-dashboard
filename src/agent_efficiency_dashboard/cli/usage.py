@@ -1,0 +1,116 @@
+"""Self-describing CLI metadata, examples, precedence notes, and structured JSON error output."""
+
+from __future__ import annotations
+
+import difflib
+import json
+from typing import Any, Sequence
+
+COMMANDS = (
+    "init",
+    "refresh",
+    "mark",
+    "brief",
+    "diff",
+    "drags",
+    "entities",
+    "priors-review",
+    "render",
+    "export",
+)
+
+PRECEDENCE_NOTE = (
+    "precedence: CLI flags > environment ($AED_CONFIG, $AED_DATA_DIR) > aed.toml > defaults (.aed-data)"
+)
+
+DESCRIPTIONS = {
+    "init": "Create the data dir and a starter aed.toml (never overwrites an existing config).",
+    "refresh": "Collect new measurements incrementally using stored cursors; re-running adds no duplicates.",
+    "mark": "Record an experiment marker (skill, prompt, tool, config or release change) for before/after diffs.",
+    "brief": "Compact Markdown summary of metrics, regressions, top drags and markers.",
+    "diff": "Before/after comparison around a marker (--marker) or timestamp (--since).",
+    "drags": "Rank the largest efficiency drags by total impact.",
+    "entities": "Cross-cutting overall efficiency and per-entity outcomes (unwired slots say not yet wired).",
+    "priors-review": "Automated generic priors and skills review (high-signal checks, JSON-first findings, retirement gate).",
+    "render": "Render full efficiency report as dynamic Markdown+Mermaid, compact Markdown, or JSON.",
+    "export": "Write latest.json dashboard payload and print its path.",
+}
+
+EXAMPLES = {
+    "init": (
+        "examples:\n"
+        "  aed init\n"
+        "  aed init --data-dir ./aed-data"
+    ),
+    "refresh": (
+        "examples:\n"
+        "  aed refresh\n"
+        "  aed refresh --collector agent-transcripts --json"
+    ),
+    "mark": (
+        "examples:\n"
+        "  aed mark --label \"slim skill X\" --project worker-alpha --kind skill --hypothesis \"fewer tokens per wake\"\n"
+        "  aed mark --label \"release 0.2.0\" --kind release --at 2026-12-25T10:36:20Z"
+    ),
+    "brief": (
+        "examples:\n"
+        "  aed brief\n"
+        "  aed brief --project worker-alpha --json"
+    ),
+    "diff": (
+        "examples:\n"
+        "  aed diff --marker m1\n"
+        "  aed diff --marker \"slim skill X\" --window 24h\n"
+        "  aed diff --since 2026-12-25T12:00:00Z --json"
+    ),
+    "drags": (
+        "examples:\n"
+        "  aed drags\n"
+        "  aed drags --project worker-alpha --limit 5 --json"
+    ),
+    "entities": (
+        "examples:\n"
+        "  aed entities\n"
+        "  aed entities --entity worker-alpha --json"
+    ),
+    "priors-review": (
+        "examples:\n"
+        "  aed priors-review\n"
+        "  aed priors-review --format mermaid --out priors-review.md\n"
+        "  aed priors-review --json\n"
+        "  aed priors-review --retire ./skills/my-tool.md --help-cmd \"my-tool --help\" --json"
+    ),
+    "render": (
+        "examples:\n"
+        "  aed render --format mermaid\n"
+        "  aed render --format markdown-mermaid --out EFFICIENCY.md\n"
+        "  aed render --format json"
+    ),
+    "export": (
+        "examples:\n"
+        "  aed export\n"
+        "  aed export --out ./latest.json"
+    ),
+}
+
+
+def closest_match(token: str, candidates: Sequence[str]) -> str:
+    matches = difflib.get_close_matches(token, list(candidates), n=1, cutoff=0.45)
+    return matches[0] if matches else ""
+
+
+def format_cli_error_json(
+    *,
+    error: str,
+    valid_options: Sequence[str] = (),
+    suggestion: str = "",
+    example: str = "",
+    command: str = "",
+) -> str:
+    payload: dict[str, Any] = {
+        "error": error,
+        "valid_options": list(valid_options),
+        "suggestion": suggestion,
+        "example": example or (f"aed {command} --help" if command else "aed --help"),
+    }
+    return json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n"

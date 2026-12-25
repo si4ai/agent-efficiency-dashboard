@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-efficiency-dashboard"
+version = "0.1.0"
+description = "Declarative agent token efficiency and priors review dashboard with a zero-skill CLI (aed)."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = [
+  "tomli>=2.0; python_version < '3.11'",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+  "pytest-xdist>=3.5",
+]
+
+[project.scripts]
+aed = "agent_efficiency_dashboard.cli.main:main"
+
+[project.entry-points."agent_efficiency_dashboard.collectors"]
+jsonl = "agent_efficiency_dashboard.collectors.jsonl:JsonlCollector"
+csv = "agent_efficiency_dashboard.collectors.csv:CsvCollector"
+command = "agent_efficiency_dashboard.collectors.command:CommandCollector"
+transcripts = "agent_efficiency_dashboard.collectors.transcripts:TranscriptCollector"
+command_logs = "agent_efficiency_dashboard.collectors.command_logs:CommandLogsCollector"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

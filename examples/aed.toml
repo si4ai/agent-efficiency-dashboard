@@ -1,0 +1,114 @@
+# Example declarative configuration for agent-efficiency-dashboard (aed).
+# Point collectors at local transcripts, command logs, JSONL/CSV files, or JSON commands.
+
+[defaults]
+regression_threshold_pct = 20.0
+diff_window = "24h"
+min_samples = 3
+drag_limit = 10
+
+[metrics.tool_calls]
+direction = "lower_is_better"
+unit = "calls"
+description = "tool calls in transcripts"
+
+[metrics.result_chars]
+direction = "lower_is_better"
+unit = "chars"
+description = "characters returned by tool results"
+
+[metrics.failed_results]
+direction = "lower_is_better"
+unit = "results"
+description = "tool results with a nonzero exit or error flag"
+
+[metrics.tracebacks]
+direction = "lower_is_better"
+unit = "results"
+description = "tool results containing a traceback"
+
+[metrics.poll_calls]
+direction = "lower_is_better"
+unit = "calls"
+description = "polling or waiting calls"
+
+[metrics.repeat_calls]
+direction = "lower_is_better"
+unit = "calls"
+description = "consecutive duplicate tool calls"
+
+[metrics.skill_loads]
+direction = "lower_is_better"
+unit = "loads"
+description = "skill loads in transcripts"
+
+[metrics.wakes_nothing_to_do]
+direction = "lower_is_better"
+unit = "wakes"
+description = "wakes that ended with no actionable work"
+
+[metrics.command_bytes_out]
+direction = "lower_is_better"
+unit = "bytes"
+description = "bytes written by local command logs"
+
+[[overall]]
+id = "tool_calls"
+label = "tool calls"
+metric = "tool_calls"
+stat = "sum"
+direction = "lower_is_better"
+unit = "calls"
+
+[[overall]]
+id = "failed_results"
+label = "failed results"
+metric = "failed_results"
+stat = "sum"
+direction = "lower_is_better"
+unit = "results"
+
+[[overall]]
+id = "poll_calls"
+label = "polling calls"
+metric = "poll_calls"
+stat = "sum"
+direction = "lower_is_better"
+unit = "calls"
+
+[[overall]]
+id = "repeat_calls"
+label = "repeat calls"
+metric = "repeat_calls"
+stat = "sum"
+direction = "lower_is_better"
+unit = "calls"
+
+[[entities]]
+id = "worker-alpha"
+label = "worker alpha"
+kind = "agent"
+project = "worker-alpha"
+
+  [[entities.outcomes]]
+  id = "tasks_completed"
+  label = "tasks completed"
+  metric = "tasks_completed"
+  stat = "sum"
+  direction = "higher_is_better"
+  unit = "tasks"
+
+[priors]
+heavy_bytes_threshold = 4096
+recurring_error_threshold = 3
+stale_days_threshold = 90
+min_duplicate_line_chars = 32
+
+[[priors.agents]]
+id = "worker-alpha"
+label = "worker alpha"
+project = "worker-alpha"
+personas = ["./priors/worker-alpha/persona.md"]
+memories = ["./priors/worker-alpha/memory.md"]
+skills = ["./priors/skills/*.md"]
+routines = ["./priors/worker-alpha/routines.md"]

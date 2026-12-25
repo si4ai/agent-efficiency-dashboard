@@ -1,0 +1,752 @@
+"""Declarative aed.toml loader and validation with self-correcting error hints."""
+
+from __future__ import annotations
+
+import difflib
+import os
+import shlex
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
+    import tomli as tomllib  # type: ignore[no-redef]
+
+from agent_efficiency_dashboard.domain.models import DIRECTIONS
+
+DEFAULT_DATA_DIR = ".aed-data"
+BUILTIN_TYPES = ("jsonl", "csv", "command", "transcripts", "command_logs")
+
+TOP_KEYS = {"data_dir", "defaults", "metrics", "collectors", "entities", "overall", "priors"}
+DEFAULTS_KEYS = {"regression_threshold_pct", "diff_window", "min_samples", "drag_limit"}
+METRIC_KEYS = {"direction", "unit", "regression_threshold_pct", "drag", "description"}
+COLLECTOR_KEYS = {
+    "name",
+    "type",
+    "project",
+    "project_field",
+    "project_map",
+    "path",
+    "command",
+    "records",
+    "timeout_s",
+    "id_field",
+    "cursor_field",
+    "timestamp_field",
+    "observed_at",
+    "dims",
+    "where",
+    "metrics",
+    "aggregate",
+    "env",
+    "token_command",
+    "token_env",
+    "poll_pattern",
+    "over_bytes_threshold",
+    "sqlite_path",
+}
+WHERE_KEYS = {"field", "equals", "not_equals", "in", "not_in"}
+METRIC_SPEC_KEYS = {
+    "name",
+    "field",
+    "duration_from",
+    "duration_to",
+    "equals",
+    "not_equals",
+    "gt",
+    "unit",
+    "scale",
+}
+AGGREGATE_KEYS = {"metric", "group_by", "unit"}
+ENTITY_KEYS = {"id", "label", "kind", "project", "outcomes", "note"}
+OUTCOME_KEYS = {"id", "label", "metric", "stat", "direction", "unit", "project", "note"}
+OVERALL_KEYS = {"id", "label", "metric", "stat", "direction", "unit", "note"}
+ENTITY_KINDS = ("agent", "pipeline", "tool", "other")
+STATS = ("sum", "mean", "median", "count", "latest")
+PRIORS_KEYS = {
+    "heavy_bytes_threshold",
+    "recurring_error_threshold",
+    "stale_days_threshold",
+    "min_duplicate_line_chars",
+    "min_samples",
+    "loaded_not_used_lookahead",
+    "window",
+    "owners",
+    "help_commands",
+    "agents",
+}
+PRIORS_AGENT_KEYS = {"id", "label", "project", "personas", "memories", "skills", "routines"}
+
+
+class ConfigError(Exception):
+    """Configuration problem with a hint, valid options, and the next command to run."""
+
+    def __init__(
+        self,
+        message: str,
+        hint: str = "",
+        next_command: str = "",
+        valid_options: tuple[str, ...] = (),
+        suggestion: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.hint = hint
+        self.next_command = next_command
+        self.valid_options = valid_options
+        self.suggestion = suggestion
+
+
+@dataclass(frozen=True)
+class OutcomeDef:
+    id: str
+    label: str
+    metric: str | None = None
+    stat: str = "sum"
+    direction: str = "higher_is_better"
+    unit: str = ""
+    project: str | None = None
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class EntityDef:
+    id: str
+    label: str
+    kind: str = "agent"
+    project: str | None = None
+    note: str = ""
+    outcomes: tuple[OutcomeDef, ...] = ()
+
+
+@dataclass(frozen=True)
+class OverallDef:
+    id: str
+    label: str
+    metric: str | None = None
+    stat: str = "sum"
+    direction: str = "lower_is_better"
+    unit: str = ""
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class MetricDef:
+    name: str
+    direction: str = "lower_is_better"
+    unit: str = ""
+    regression_threshold_pct: float | None = None
+    drag: bool = True
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class WhereRule:
+    field: str
+    equals: Any = None
+    not_equals: Any = None
+    in_: tuple[Any, ...] | None = None
+    not_in: tuple[Any, ...] | None = None
+
+    def matches(self, record: dict[str, Any], getter: Any) -> bool:
+        value = getter(record, self.field)
+        if self.equals is not None and value != self.equals:
+            return False
+        if self.not_equals is not None and value == self.not_equals:
+            return False
+        if self.in_ is not None and value not in self.in_:
+            return False
+        if self.not_in is not None and value in self.not_in:
+            return False
+        return True
+
+
+@dataclass(frozen=True)
+class MetricSpec:
+    name: str
+    field: str | None = None
+    duration_from: str | None = None
+    duration_to: str | None = None
+    equals: Any = None
+    not_equals: Any = None
+    gt: float | None = None
+    unit: str = ""
+    scale: float = 1.0
+
+
+@dataclass(frozen=True)
+class AggregateSpec:
+    metric: str
+    group_by: tuple[str, ...] = ()
+    unit: str = "count"
+
+
+@dataclass(frozen=True)
+class CollectorConfig:
+    name: str
+    type: str
+    project: str
+    project_field: str | None = None
+    project_map: dict[str, str] = field(default_factory=dict)
+    path: str | None = None
+    command: tuple[str, ...] | None = None
+    records: str | None = None
+    timeout_s: float = 30.0
+    id_field: str | None = None
+    cursor_field: str | None = None
+    timestamp_field: str | None = None
+    observed_at: bool = False
+    dims: tuple[str, ...] = ()
+    where: tuple[WhereRule, ...] = ()
+    metrics: tuple[MetricSpec, ...] = ()
+    aggregate: AggregateSpec | None = None
+    env: dict[str, str] = field(default_factory=dict)
+    token_command: tuple[str, ...] | None = None
+    token_env: str = "GH_TOKEN"
+    poll_pattern: str = ""
+    over_bytes_threshold: int = 16384
+    sqlite_path: str | None = None
+
+
+@dataclass(frozen=True)
+class PriorsAgentConfig:
+    id: str
+    label: str
+    project: str
+    personas: tuple[str, ...] = ()
+    memories: tuple[str, ...] = ()
+    skills: tuple[str, ...] = ()
+    routines: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class PriorsConfig:
+    heavy_bytes_threshold: int = 4096
+    recurring_error_threshold: int = 3
+    stale_days_threshold: int = 90
+    min_duplicate_line_chars: int = 32
+    min_samples: int = 3
+    loaded_not_used_lookahead: int = 10
+    window: str = ""
+    owners: dict[str, str] = field(default_factory=dict)
+    help_commands: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    agents: tuple[PriorsAgentConfig, ...] = ()
+
+
+@dataclass(frozen=True)
+class Config:
+    data_dir: Path
+    config_path: Path | None
+    regression_threshold_pct: float = 20.0
+    diff_window: str = "24h"
+    min_samples: int = 3
+    drag_limit: int = 10
+    metrics: dict[str, MetricDef] = field(default_factory=dict)
+    collectors: tuple[CollectorConfig, ...] = ()
+    entities: tuple[EntityDef, ...] = ()
+    overall: tuple[OverallDef, ...] = ()
+    priors: PriorsConfig = field(default_factory=PriorsConfig)
+
+    def metric_def(self, name: str) -> MetricDef:
+        return self.metrics.get(name, MetricDef(name=name))
+
+    def threshold_for(self, metric_name: str) -> float:
+        mdef = self.metric_def(metric_name)
+        return (
+            mdef.regression_threshold_pct
+            if mdef.regression_threshold_pct is not None
+            else self.regression_threshold_pct
+        )
+
+    def projects(self) -> list[str]:
+        found: set[str] = set()
+        for col in self.collectors:
+            found.add(col.project)
+            found.update(col.project_map.values())
+        for ent in self.entities:
+            if ent.project:
+                found.add(ent.project)
+        for ag in self.priors.agents:
+            if ag.project:
+                found.add(ag.project)
+        return sorted(found)
+
+
+STARTER_CONFIG = """# agent-efficiency-dashboard (aed) configuration.
+# Edit collectors, entities, and priors, then run: aed refresh
+
+[defaults]
+regression_threshold_pct = 20.0
+diff_window = "24h"
+min_samples = 3
+drag_limit = 10
+
+[metrics.tool_calls]
+direction = "lower_is_better"
+unit = "calls"
+description = "tool calls in transcripts"
+
+[metrics.failed_results]
+direction = "lower_is_better"
+unit = "results"
+description = "failed tool results"
+
+[metrics.poll_calls]
+direction = "lower_is_better"
+unit = "calls"
+description = "polling or waiting calls"
+
+[metrics.repeat_calls]
+direction = "lower_is_better"
+unit = "calls"
+description = "consecutive duplicate tool calls"
+
+[metrics.skill_loads]
+direction = "lower_is_better"
+unit = "loads"
+description = "skill loads"
+
+[[overall]]
+id = "tool_calls"
+label = "tool calls"
+metric = "tool_calls"
+stat = "sum"
+direction = "lower_is_better"
+unit = "calls"
+
+[[overall]]
+id = "failed_results"
+label = "failed results"
+metric = "failed_results"
+stat = "sum"
+direction = "lower_is_better"
+unit = "results"
+
+# Example transcript collector (uncomment and point path at JSON/JSONL transcript files):
+# [[collectors]]
+# name = "agent-transcripts"
+# type = "transcripts"
+# project = "worker-alpha"
+# path = "./transcripts/*.json"
+"""
+
+
+def _check_keys(data: dict[str, Any], allowed: set[str], where: str) -> None:
+    unknown = sorted(set(data) - allowed)
+    if not unknown:
+        return
+    bad = unknown[0]
+    close = difflib.get_close_matches(bad, sorted(allowed), n=1)
+    suggestion = close[0] if close else ""
+    hint = f"did you mean '{suggestion}'?" if suggestion else ""
+    raise ConfigError(
+        f"unknown key '{bad}' in {where}",
+        hint=hint,
+        valid_options=tuple(sorted(allowed)),
+        suggestion=suggestion,
+    )
+
+
+def resolve_data_dir(cli_value: str | None) -> Path:
+    if cli_value:
+        return Path(cli_value).expanduser()
+    env = os.environ.get("AED_DATA_DIR")
+    if env:
+        return Path(env).expanduser()
+    return Path(DEFAULT_DATA_DIR)
+
+
+def resolve_config_path(cli_value: str | None, data_dir: Path) -> Path:
+    if cli_value:
+        return Path(cli_value).expanduser()
+    env = os.environ.get("AED_CONFIG")
+    if env:
+        return Path(env).expanduser()
+    return data_dir / "aed.toml"
+
+
+def _parse_command(raw: Any, where: str) -> tuple[str, ...]:
+    if isinstance(raw, str):
+        parts = tuple(shlex.split(raw))
+    elif isinstance(raw, list) and raw and all(isinstance(x, str) for x in raw):
+        parts = tuple(raw)
+    else:
+        raise ConfigError(f"{where} must be a non-empty command string or list of strings")
+    if not parts:
+        raise ConfigError(f"{where} must not be empty")
+    return parts
+
+
+def _parse_where(items: Any, where: str) -> tuple[WhereRule, ...]:
+    if items is None:
+        return ()
+    if not isinstance(items, list):
+        raise ConfigError(f"'where' in {where} must be a list of tables")
+    rules = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise ConfigError(f"where[{idx}] in {where} must be a table")
+        _check_keys(item, WHERE_KEYS, f"{where}.where[{idx}]")
+        if "field" not in item:
+            raise ConfigError(f"where[{idx}] in {where} requires 'field'")
+        rules.append(
+            WhereRule(
+                field=str(item["field"]),
+                equals=item.get("equals"),
+                not_equals=item.get("not_equals"),
+                in_=tuple(item["in"]) if "in" in item else None,
+                not_in=tuple(item["not_in"]) if "not_in" in item else None,
+            )
+        )
+    return tuple(rules)
+
+
+def _parse_metric_specs(items: Any, where: str) -> tuple[MetricSpec, ...]:
+    if items is None:
+        return ()
+    if not isinstance(items, list):
+        raise ConfigError(f"'metrics' in {where} must be a list of tables")
+    specs = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise ConfigError(f"metrics[{idx}] in {where} must be a table")
+        _check_keys(item, METRIC_SPEC_KEYS, f"{where}.metrics[{idx}]")
+        if "name" not in item:
+            raise ConfigError(f"metrics[{idx}] in {where} requires 'name'")
+        specs.append(
+            MetricSpec(
+                name=str(item["name"]),
+                field=str(item["field"]) if "field" in item else None,
+                duration_from=str(item["duration_from"]) if "duration_from" in item else None,
+                duration_to=str(item["duration_to"]) if "duration_to" in item else None,
+                equals=item.get("equals"),
+                not_equals=item.get("not_equals"),
+                gt=float(item["gt"]) if "gt" in item else None,
+                unit=str(item.get("unit", "")),
+                scale=float(item.get("scale", 1.0)),
+            )
+        )
+    return tuple(specs)
+
+
+def _parse_aggregate(raw: Any, where: str) -> AggregateSpec | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ConfigError(f"'aggregate' in {where} must be a table")
+    _check_keys(raw, AGGREGATE_KEYS, f"{where}.aggregate")
+    if "metric" not in raw:
+        raise ConfigError(f"aggregate in {where} requires 'metric'")
+    gb = raw.get("group_by", [])
+    if isinstance(gb, str):
+        gb = [gb]
+    return AggregateSpec(
+        metric=str(raw["metric"]),
+        group_by=tuple(str(x) for x in gb),
+        unit=str(raw.get("unit", "count")),
+    )
+
+
+def _parse_collector(raw: dict[str, Any], idx: int, known_types: set[str]) -> CollectorConfig:
+    where = f"collectors[{idx}]"
+    _check_keys(raw, COLLECTOR_KEYS, where)
+    for req in ("name", "type", "project"):
+        if req not in raw or not str(raw[req]).strip():
+            raise ConfigError(f"{where} requires '{req}'")
+    ctype = str(raw["type"])
+    if ctype not in known_types:
+        close = difflib.get_close_matches(ctype, sorted(known_types), n=1)
+        suggestion = close[0] if close else ""
+        raise ConfigError(
+            f"unknown collector type '{ctype}' in {where}",
+            hint=f"did you mean '{suggestion}'?" if suggestion else "",
+            valid_options=tuple(sorted(known_types)),
+            suggestion=suggestion,
+        )
+    path = str(raw["path"]) if "path" in raw else None
+    command = _parse_command(raw["command"], f"{where}.command") if "command" in raw else None
+    token_command = (
+        _parse_command(raw["token_command"], f"{where}.token_command")
+        if "token_command" in raw
+        else None
+    )
+    if ctype in ("jsonl", "csv", "transcripts") and not path:
+        raise ConfigError(f"{where} of type '{ctype}' requires 'path'")
+    if ctype == "command_logs" and not path and not raw.get("sqlite_path"):
+        raise ConfigError(f"{where} of type 'command_logs' requires 'path' or 'sqlite_path'")
+    if ctype == "command" and not command:
+        raise ConfigError(f"{where} of type 'command' requires 'command'")
+
+    metrics = _parse_metric_specs(raw.get("metrics"), where)
+    aggregate = _parse_aggregate(raw.get("aggregate"), where)
+    if ctype in ("jsonl", "csv", "command") and not metrics and aggregate is None:
+        raise ConfigError(f"{where} requires at least one entry in 'metrics' or an 'aggregate' block")
+
+    dims_raw = raw.get("dims", [])
+    if isinstance(dims_raw, str):
+        dims_raw = [dims_raw]
+    return CollectorConfig(
+        name=str(raw["name"]),
+        type=ctype,
+        project=str(raw["project"]),
+        project_field=str(raw["project_field"]) if "project_field" in raw else None,
+        project_map={str(k): str(v) for k, v in dict(raw.get("project_map", {})).items()},
+        path=path,
+        command=command,
+        records=str(raw["records"]) if "records" in raw else None,
+        timeout_s=float(raw.get("timeout_s", 30.0)),
+        id_field=str(raw["id_field"]) if "id_field" in raw else None,
+        cursor_field=str(raw["cursor_field"]) if "cursor_field" in raw else None,
+        timestamp_field=str(raw["timestamp_field"]) if "timestamp_field" in raw else None,
+        observed_at=bool(raw.get("observed_at", False)),
+        dims=tuple(str(x) for x in dims_raw),
+        where=_parse_where(raw.get("where"), where),
+        metrics=metrics,
+        aggregate=aggregate,
+        env={str(k): str(v) for k, v in dict(raw.get("env", {})).items()},
+        token_command=token_command,
+        token_env=str(raw.get("token_env", "GH_TOKEN")),
+        poll_pattern=str(raw.get("poll_pattern", "")),
+        over_bytes_threshold=int(raw.get("over_bytes_threshold", 16384)),
+        sqlite_path=str(raw["sqlite_path"]) if "sqlite_path" in raw else None,
+    )
+
+
+def _parse_overall(items: Any) -> tuple[OverallDef, ...]:
+    if not items:
+        return ()
+    if not isinstance(items, list):
+        raise ConfigError("'overall' must be a list of tables ([[overall]])")
+    out = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise ConfigError(f"overall[{idx}] must be a table")
+        _check_keys(item, OVERALL_KEYS, f"overall[{idx}]")
+        if "id" not in item or "label" not in item:
+            raise ConfigError(f"overall[{idx}] requires 'id' and 'label'")
+        stat = str(item.get("stat", "sum"))
+        if stat not in STATS:
+            raise ConfigError(
+                f"invalid stat '{stat}' in overall[{idx}]",
+                valid_options=STATS,
+            )
+        direction = str(item.get("direction", "lower_is_better"))
+        if direction not in DIRECTIONS:
+            raise ConfigError(
+                f"invalid direction '{direction}' in overall[{idx}]",
+                valid_options=DIRECTIONS,
+            )
+        out.append(
+            OverallDef(
+                id=str(item["id"]),
+                label=str(item["label"]),
+                metric=str(item["metric"]) if item.get("metric") else None,
+                stat=stat,
+                direction=direction,
+                unit=str(item.get("unit", "")),
+                note=str(item.get("note", "")),
+            )
+        )
+    return tuple(out)
+
+
+def _parse_entities(items: Any) -> tuple[EntityDef, ...]:
+    if not items:
+        return ()
+    if not isinstance(items, list):
+        raise ConfigError("'entities' must be a list of tables ([[entities]])")
+    out = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise ConfigError(f"entities[{idx}] must be a table")
+        _check_keys(item, ENTITY_KEYS, f"entities[{idx}]")
+        if "id" not in item or "label" not in item:
+            raise ConfigError(f"entities[{idx}] requires 'id' and 'label'")
+        kind = str(item.get("kind", "agent"))
+        if kind not in ENTITY_KINDS:
+            raise ConfigError(
+                f"invalid kind '{kind}' in entities[{idx}]",
+                valid_options=ENTITY_KINDS,
+            )
+        outcomes = []
+        for oidx, oitem in enumerate(item.get("outcomes", [])):
+            if not isinstance(oitem, dict):
+                raise ConfigError(f"entities[{idx}].outcomes[{oidx}] must be a table")
+            _check_keys(oitem, OUTCOME_KEYS, f"entities[{idx}].outcomes[{oidx}]")
+            if "id" not in oitem or "label" not in oitem:
+                raise ConfigError(f"entities[{idx}].outcomes[{oidx}] requires 'id' and 'label'")
+            stat = str(oitem.get("stat", "sum"))
+            if stat not in STATS:
+                raise ConfigError(
+                    f"invalid stat '{stat}' in entities[{idx}].outcomes[{oidx}]",
+                    valid_options=STATS,
+                )
+            direction = str(oitem.get("direction", "higher_is_better"))
+            if direction not in DIRECTIONS:
+                raise ConfigError(
+                    f"invalid direction '{direction}' in entities[{idx}].outcomes[{oidx}]",
+                    valid_options=DIRECTIONS,
+                )
+            outcomes.append(
+                OutcomeDef(
+                    id=str(oitem["id"]),
+                    label=str(oitem["label"]),
+                    metric=str(oitem["metric"]) if oitem.get("metric") else None,
+                    stat=stat,
+                    direction=direction,
+                    unit=str(oitem.get("unit", "")),
+                    project=str(oitem["project"]) if oitem.get("project") else None,
+                    note=str(oitem.get("note", "")),
+                )
+            )
+        out.append(
+            EntityDef(
+                id=str(item["id"]),
+                label=str(item["label"]),
+                kind=kind,
+                project=str(item["project"]) if item.get("project") else None,
+                note=str(item.get("note", "")),
+                outcomes=tuple(outcomes),
+            )
+        )
+    return tuple(out)
+
+
+def _str_tuple(raw: Any) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if isinstance(raw, str):
+        return (raw,)
+    if isinstance(raw, list):
+        return tuple(str(x) for x in raw)
+    raise ConfigError("expected a path string or list of path strings")
+
+
+def _parse_priors(raw: Any) -> PriorsConfig:
+    if not raw:
+        return PriorsConfig()
+    if not isinstance(raw, dict):
+        raise ConfigError("'priors' must be a table ([priors])")
+    _check_keys(raw, PRIORS_KEYS, "priors")
+    agents = []
+    for idx, item in enumerate(raw.get("agents", [])):
+        if not isinstance(item, dict):
+            raise ConfigError(f"priors.agents[{idx}] must be a table")
+        _check_keys(item, PRIORS_AGENT_KEYS, f"priors.agents[{idx}]")
+        if "id" not in item:
+            raise ConfigError(f"priors.agents[{idx}] requires 'id'")
+        aid = str(item["id"])
+        agents.append(
+            PriorsAgentConfig(
+                id=aid,
+                label=str(item.get("label", aid)),
+                project=str(item.get("project", aid)),
+                personas=_str_tuple(item.get("personas")),
+                memories=_str_tuple(item.get("memories")),
+                skills=_str_tuple(item.get("skills")),
+                routines=_str_tuple(item.get("routines")),
+            )
+        )
+    help_cmds: dict[str, tuple[str, ...]] = {}
+    for tool_key, cmd_val in dict(raw.get("help_commands", {})).items():
+        help_cmds[str(tool_key)] = _parse_command(cmd_val, f"priors.help_commands.{tool_key}")
+    return PriorsConfig(
+        heavy_bytes_threshold=int(raw.get("heavy_bytes_threshold", 4096)),
+        recurring_error_threshold=int(raw.get("recurring_error_threshold", 3)),
+        stale_days_threshold=int(raw.get("stale_days_threshold", 90)),
+        min_duplicate_line_chars=int(raw.get("min_duplicate_line_chars", 32)),
+        min_samples=int(raw.get("min_samples", 3)),
+        loaded_not_used_lookahead=int(raw.get("loaded_not_used_lookahead", 10)),
+        window=str(raw.get("window", "")),
+        owners={str(k): str(v) for k, v in dict(raw.get("owners", {})).items()},
+        help_commands=help_cmds,
+        agents=tuple(agents),
+    )
+
+
+def load_config(
+    config_path: Path | None,
+    data_dir: Path,
+    known_types: set[str] | None = None,
+    allow_missing: bool = False,
+) -> Config:
+    types = set(BUILTIN_TYPES) | (known_types or set())
+    if config_path is None or not config_path.exists():
+        if allow_missing:
+            return Config(data_dir=data_dir, config_path=config_path)
+        raise ConfigError(
+            f"config file not found: {config_path}",
+            hint="create a starter config with aed init, or pass --config PATH",
+            next_command=f"aed init --data-dir {data_dir}",
+        )
+    try:
+        raw = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise ConfigError(
+            f"failed to parse TOML in {config_path}: {exc}",
+            hint="fix the TOML syntax error and re-run",
+        ) from exc
+
+    _check_keys(raw, TOP_KEYS, str(config_path))
+    defaults = raw.get("defaults", {})
+    if not isinstance(defaults, dict):
+        raise ConfigError("'defaults' must be a table")
+    _check_keys(defaults, DEFAULTS_KEYS, "defaults")
+
+    resolved_data_dir = (
+        Path(str(raw["data_dir"])).expanduser() if "data_dir" in raw and not os.environ.get("AED_DATA_DIR") else data_dir
+    )
+
+    metrics: dict[str, MetricDef] = {}
+    for name, mraw in dict(raw.get("metrics", {})).items():
+        if not isinstance(mraw, dict):
+            raise ConfigError(f"metrics.{name} must be a table")
+        _check_keys(mraw, METRIC_KEYS, f"metrics.{name}")
+        direction = str(mraw.get("direction", "lower_is_better"))
+        if direction not in DIRECTIONS:
+            raise ConfigError(
+                f"invalid direction '{direction}' in metrics.{name}",
+                valid_options=DIRECTIONS,
+            )
+        metrics[str(name)] = MetricDef(
+            name=str(name),
+            direction=direction,
+            unit=str(mraw.get("unit", "")),
+            regression_threshold_pct=(
+                float(mraw["regression_threshold_pct"])
+                if "regression_threshold_pct" in mraw
+                else None
+            ),
+            drag=bool(mraw.get("drag", True)),
+            description=str(mraw.get("description", "")),
+        )
+
+    collectors_raw = raw.get("collectors", [])
+    if not isinstance(collectors_raw, list):
+        raise ConfigError("'collectors' must be a list of tables ([[collectors]])")
+    seen_names: set[str] = set()
+    collectors = []
+    for idx, craw in enumerate(collectors_raw):
+        if not isinstance(craw, dict):
+            raise ConfigError(f"collectors[{idx}] must be a table")
+        col = _parse_collector(craw, idx, types)
+        if col.name in seen_names:
+            raise ConfigError(f"duplicate collector name '{col.name}'")
+        seen_names.add(col.name)
+        collectors.append(col)
+
+    return Config(
+        data_dir=resolved_data_dir,
+        config_path=config_path,
+        regression_threshold_pct=float(defaults.get("regression_threshold_pct", 20.0)),
+        diff_window=str(defaults.get("diff_window", "24h")),
+        min_samples=int(defaults.get("min_samples", 3)),
+        drag_limit=int(defaults.get("drag_limit", 10)),
+        metrics=metrics,
+        collectors=tuple(collectors),
+        entities=_parse_entities(raw.get("entities")),
+        overall=_parse_overall(raw.get("overall")),
+        priors=_parse_priors(raw.get("priors")),
+    )

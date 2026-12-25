@@ -1,0 +1,460 @@
+"""aed command line: self-describing help and structured JSON self-correcting errors."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shlex
+import sys
+from pathlib import Path
+from typing import Any, Sequence
+
+from agent_efficiency_dashboard import __version__
+from agent_efficiency_dashboard.analysis.diff import BeforeAfterDiffAnalyzer
+from agent_efficiency_dashboard.analysis.drags import TopDragsAnalyzer
+from agent_efficiency_dashboard.analysis.entities import EntityReportBuilder
+from agent_efficiency_dashboard.analysis.priors_review import PriorsReviewAnalyzer, evaluate_retirement
+from agent_efficiency_dashboard.cli.usage import (
+    COMMANDS,
+    DESCRIPTIONS,
+    EXAMPLES,
+    PRECEDENCE_NOTE,
+    closest_match,
+    format_cli_error_json,
+)
+from agent_efficiency_dashboard.clock import TimeParseError, iso, now_utc, parse_duration, parse_time
+from agent_efficiency_dashboard.collectors.base import CollectorError
+from agent_efficiency_dashboard.collectors.registry import CollectorRegistry
+from agent_efficiency_dashboard.config import (
+    STARTER_CONFIG,
+    ConfigError,
+    load_config,
+    resolve_config_path,
+    resolve_data_dir,
+)
+from agent_efficiency_dashboard.domain.models import MARKER_KINDS, ExperimentMarker
+from agent_efficiency_dashboard.pipeline import RefreshService, build_summary, current_points
+from agent_efficiency_dashboard.renderers.dashboard_payload import DashboardPayloadRenderer
+from agent_efficiency_dashboard.renderers.json_view import JsonViewRenderer
+from agent_efficiency_dashboard.renderers.markdown import AgentMarkdownRenderer
+from agent_efficiency_dashboard.renderers.mermaid_report import MermaidReportRenderer
+from agent_efficiency_dashboard.storage.jsonl_store import JsonlMetricStore
+
+
+class CliError(Exception):
+    def __init__(
+        self,
+        message: str,
+        *,
+        valid_options: Sequence[str] = (),
+        suggestion: str = "",
+        example: str = "",
+        command: str = "",
+        code: int = 2,
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.valid_options = tuple(valid_options)
+        self.suggestion = suggestion
+        self.example = example
+        self.command = command
+        self.code = code
+
+
+class SelfDescribingParser(argparse.ArgumentParser):
+    command_name = ""
+
+    def _option_strings(self) -> list[str]:
+        opts: list[str] = []
+        for action in self._actions:
+            opts.extend(action.option_strings)
+        return sorted(set(opts))
+
+    def error(self, message: str) -> None:  # type: ignore[override]
+        valid = list(COMMANDS) if not self.command_name else self._option_strings()
+        suggestion = ""
+        bad_tokens: list[str] = []
+        if "invalid choice:" in message:
+            after = message.split("invalid choice:", 1)[1].strip()
+            tok = after.split()[0].strip("'\",()")
+            if tok:
+                bad_tokens.append(tok)
+        if "unrecognized arguments:" in message:
+            after = message.split("unrecognized arguments:", 1)[1].strip()
+            bad_tokens.extend(t.strip("'\",") for t in after.split())
+        for tok in bad_tokens:
+            cand = closest_match(tok, valid)
+            if cand and cand != tok:
+                suggestion = cand
+                break
+        example = (
+            EXAMPLES.get(self.command_name, "aed --help").splitlines()[1].strip()
+            if self.command_name in EXAMPLES
+            else "aed brief --help"
+        )
+        raise CliError(
+            message,
+            valid_options=valid,
+            suggestion=suggestion,
+            example=example,
+            command=self.command_name,
+            code=2,
+        )
+
+
+def _add_common_flags(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--data-dir", default=None, help="Data directory (overrides $AED_DATA_DIR, default: .aed-data).")
+    p.add_argument("--config", default=None, help="Path to aed.toml (overrides $AED_CONFIG, default: <data-dir>/aed.toml).")
+
+
+def build_parser() -> SelfDescribingParser:
+    root = SelfDescribingParser(
+        prog="aed",
+        description="Declarative agent token efficiency and priors review dashboard (zero-skill CLI).",
+        epilog=f"{PRECEDENCE_NOTE}\n\nexamples:\n  aed init\n  aed refresh\n  aed brief\n  aed priors-review\n  aed render --format mermaid",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    root.add_argument("--version", action="version", version=f"aed {__version__}")
+    _add_common_flags(root)
+
+    sub = root.add_subparsers(dest="command", metavar="COMMAND")
+
+    def add_cmd(name: str) -> SelfDescribingParser:
+        p = sub.add_parser(
+            name,
+            help=DESCRIPTIONS[name],
+            description=DESCRIPTIONS[name],
+            epilog=f"{PRECEDENCE_NOTE}\n\n{EXAMPLES[name]}",
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        )
+        p.command_name = name
+        _add_common_flags(p)
+        return p  # type: ignore[return-value]
+
+    add_cmd("init")
+
+    p_ref = add_cmd("refresh")
+    p_ref.add_argument("--collector", default=None, help="Run only one named collector.")
+    p_ref.add_argument("--json", action="store_true", help="Print structured JSON.")
+
+    p_mark = add_cmd("mark")
+    p_mark.add_argument("--label", required=True, help="Short label for the change.")
+    p_mark.add_argument("--project", default="all", help="Project or agent name (default: all).")
+    p_mark.add_argument("--kind", default="other", choices=MARKER_KINDS, help=f"Change kind ({', '.join(MARKER_KINDS)}).")
+    p_mark.add_argument("--at", default=None, help="ISO-8601 UTC timestamp (default: now).")
+    p_mark.add_argument("--hypothesis", default="", help="Expected efficiency impact.")
+    p_mark.add_argument("--ref", default="", help="Optional commit, PR or URL reference.")
+    p_mark.add_argument("--json", action="store_true", help="Print structured JSON.")
+
+    p_brief = add_cmd("brief")
+    p_brief.add_argument("--project", default=None, help="Filter to one project or agent.")
+    p_brief.add_argument("--json", action="store_true", help="Print structured JSON.")
+
+    p_diff = add_cmd("diff")
+    p_diff.add_argument("--marker", default=None, help="Marker id or label to diff around.")
+    p_diff.add_argument("--since", default=None, help="ISO-8601 UTC split timestamp.")
+    p_diff.add_argument("--window", default=None, help="Half-window duration around split (e.g. 24h, 7d).")
+    p_diff.add_argument("--project", default=None, help="Filter to one project or agent.")
+    p_diff.add_argument("--json", action="store_true", help="Print structured JSON.")
+
+    p_drags = add_cmd("drags")
+    p_drags.add_argument("--project", default=None, help="Filter to one project or agent.")
+    p_drags.add_argument("--metric", default=None, help="Filter to one metric.")
+    p_drags.add_argument("--limit", type=int, default=None, help="Maximum rows to display.")
+    p_drags.add_argument("--json", action="store_true", help="Print structured JSON.")
+
+    p_ent = add_cmd("entities")
+    p_ent.add_argument("--entity", default=None, help="Filter to one entity id or label.")
+    p_ent.add_argument("--since", default=None, help="Only include points on or after ISO-8601 UTC timestamp.")
+    p_ent.add_argument("--json", action="store_true", help="Print structured JSON.")
+
+    p_priors = add_cmd("priors-review")
+    p_priors.add_argument("--agent", default=None, help="Filter to one agent id, label or project.")
+    p_priors.add_argument("--since", default=None, help="Only include metrics on or after ISO-8601 UTC timestamp.")
+    p_priors.add_argument("--skills-dir", action="append", default=[], help="Extra skill file or directory glob to scan.")
+    p_priors.add_argument("--priors-path", action="append", default=[], help="Extra persona/memory/routine file or glob to scan.")
+    p_priors.add_argument("--retire", default=None, help="Evaluate zero-skill retirement gate for one skill file path.")
+    p_priors.add_argument("--help-cmd", default=None, help="Command to capture tool --help output for --retire (e.g. 'aed --help').")
+    p_priors.add_argument("--ab-results", default=None, help="JSON file with paired cold A/B results for --retire.")
+    p_priors.add_argument("--persist", action="store_true", help="Save finding IDs to priors-state.json for new/persisting/fixed tracking.")
+    p_priors.add_argument("--format", default="markdown", choices=("markdown", "mermaid", "markdown-mermaid", "json"), help="Output format (default: markdown).")
+    p_priors.add_argument("--out", default=None, help="Write rendered output to a file path.")
+    p_priors.add_argument("--json", action="store_true", help="Shorthand for --format json.")
+
+    p_ren = add_cmd("render")
+    p_ren.add_argument("--format", default="mermaid", choices=("mermaid", "markdown-mermaid", "markdown", "json"), help="Output format (default: mermaid).")
+    p_ren.add_argument("--project", default=None, help="Filter to one project or agent.")
+    p_ren.add_argument("--out", default=None, help="Write report to a file path instead of stdout.")
+
+    p_exp = add_cmd("export")
+    p_exp.add_argument("--out", default=None, help="Output path for latest.json (default: <data-dir>/latest.json).")
+
+    return root
+
+
+def _write_or_print(text: str, out_path: str | None) -> None:
+    if out_path:
+        dest = Path(out_path).expanduser()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8")
+        print(str(dest))
+    else:
+        sys.stdout.write(text)
+
+
+def _run(args: argparse.Namespace) -> int:
+    if not args.command:
+        raise CliError(
+            "missing subcommand",
+            valid_options=COMMANDS,
+            suggestion="brief",
+            example="aed brief --help",
+        )
+
+    data_dir = resolve_data_dir(args.data_dir)
+    config_path = resolve_config_path(args.config, data_dir)
+    registry = CollectorRegistry()
+    store = JsonlMetricStore(data_dir)
+
+    if args.command == "init":
+        store.ensure_dir()
+        if not config_path.exists():
+            config_path.parent.mkdir(parents=True, exist_ok=True)
+            config_path.write_text(STARTER_CONFIG, encoding="utf-8")
+            print(f"initialized {data_dir} and wrote starter config: {config_path}")
+        else:
+            print(f"data dir ready: {data_dir} (kept existing config: {config_path})")
+        return 0
+
+    if args.command == "priors-review" and args.retire:
+        skill_path = Path(args.retire).expanduser()
+        if not skill_path.exists():
+            raise CliError(
+                f"skill file not found: {skill_path}",
+                example="aed priors-review --retire ./skills/my-tool.md --help-cmd 'my-tool --help' --json",
+                command="priors-review",
+            )
+        help_cmd = tuple(shlex.split(args.help_cmd)) if args.help_cmd else None
+        ab_data = None
+        if args.ab_results:
+            ab_path = Path(args.ab_results).expanduser()
+            if not ab_path.exists():
+                raise CliError(
+                    f"ab-results file not found: {ab_path}",
+                    example="aed priors-review --retire ./skills/my-tool.md --ab-results ./ab.json --json",
+                    command="priors-review",
+                )
+            ab_data = json.loads(ab_path.read_text(encoding="utf-8"))
+        gate = evaluate_retirement(skill_path, help_command=help_cmd, ab_results=ab_data)
+        fmt = "json" if args.json else args.format
+        if fmt == "json":
+            out = JsonViewRenderer().render("retire", gate)
+        else:
+            out = AgentMarkdownRenderer().render("retire", gate)
+        _write_or_print(out, args.out)
+        return 0
+
+    allow_missing = args.command in ("brief", "drags", "diff", "entities", "priors-review", "render", "export", "mark")
+    config = load_config(config_path, data_dir, known_types=registry.types(), allow_missing=allow_missing)
+
+    if args.command == "refresh":
+        outcome = RefreshService(config, store, registry).refresh(collector_name=args.collector)
+        renderer = JsonViewRenderer() if args.json else AgentMarkdownRenderer()
+        sys.stdout.write(renderer.render("refresh", outcome.to_dict()))
+        return 1 if outcome.collectors_failed and outcome.points_added == 0 else 0
+
+    if args.command == "mark":
+        markers = store.read_markers()
+        mid = f"m{len(markers) + 1}"
+        ts = parse_time(args.at) if args.at else now_utc()
+        marker = ExperimentMarker(
+            id=mid,
+            ts=ts,
+            project=args.project,
+            label=args.label,
+            kind=args.kind,
+            hypothesis=args.hypothesis,
+            ref=args.ref,
+        )
+        store.append_marker(marker)
+        if args.json:
+            sys.stdout.write(JsonViewRenderer().render("mark", marker.to_dict()))
+        else:
+            print(f"recorded marker {marker.id} ({marker.kind}) at {iso(marker.ts)}: {marker.label}")
+        return 0
+
+    history = store.read_history()
+    markers = store.read_markers()
+    state = store.load_state()
+
+    if args.command == "brief":
+        summary = build_summary(
+            config,
+            history,
+            markers,
+            state_last_refresh=state.last_refresh,
+            project=args.project,
+        )
+        renderer = JsonViewRenderer() if args.json else AgentMarkdownRenderer()
+        sys.stdout.write(renderer.render("brief", summary))
+        return 0
+
+    if args.command == "drags":
+        drags = TopDragsAnalyzer(config).analyze(
+            current_points(history),
+            markers,
+            project=args.project,
+            metric=args.metric,
+            limit=args.limit,
+        )
+        rows = [d.to_dict() for d in drags]
+        renderer = JsonViewRenderer() if args.json else AgentMarkdownRenderer()
+        sys.stdout.write(
+            renderer.render("drags", rows, meta={"project": args.project, "metric": args.metric})
+        )
+        return 0
+
+    if args.command == "diff":
+        if not args.marker and not args.since:
+            raise CliError(
+                "diff requires --marker or --since",
+                valid_options=("--marker", "--since", "--window", "--project", "--json"),
+                suggestion="--marker",
+                example="aed diff --marker m1",
+                command="diff",
+            )
+        chosen_marker = None
+        if args.marker:
+            for m in markers:
+                if m.id == args.marker or m.label == args.marker:
+                    chosen_marker = m
+                    break
+            if chosen_marker is None:
+                valid_ids = [m.id for m in markers]
+                raise CliError(
+                    f"marker not found: {args.marker}",
+                    valid_options=valid_ids,
+                    suggestion=closest_match(args.marker, valid_ids),
+                    example="aed mark --label 'baseline' --kind other",
+                    command="diff",
+                )
+            split_ts = chosen_marker.ts
+            proj = args.project or (None if chosen_marker.project == "all" else chosen_marker.project)
+        else:
+            split_ts = parse_time(args.since)
+            proj = args.project
+        win_label = args.window or config.diff_window
+        dres = BeforeAfterDiffAnalyzer(config).analyze(
+            current_points(history),
+            markers,
+            split_ts=split_ts,
+            window=parse_duration(win_label),
+            window_label=win_label,
+            marker=chosen_marker,
+            project=proj,
+        )
+        renderer = JsonViewRenderer() if args.json else AgentMarkdownRenderer()
+        sys.stdout.write(renderer.render("diff", dres.to_dict()))
+        return 0
+
+    if args.command == "entities":
+        since_dt = parse_time(args.since) if args.since else None
+        report = EntityReportBuilder(config).build(history, entity_filter=args.entity, since=since_dt)
+        renderer = JsonViewRenderer() if args.json else AgentMarkdownRenderer()
+        sys.stdout.write(renderer.render("entities", report))
+        return 0
+
+    if args.command == "priors-review":
+        since_dt = parse_time(args.since) if args.since else None
+        report = PriorsReviewAnalyzer(config).analyze(
+            history,
+            agent_filter=args.agent,
+            since=since_dt,
+            extra_skills=tuple(args.skills_dir),
+            extra_priors=tuple(args.priors_path),
+            persist_state=args.persist,
+        )
+        fmt = "json" if args.json else args.format
+        if fmt == "json":
+            out = JsonViewRenderer().render("priors-review", report)
+        elif fmt in ("mermaid", "markdown-mermaid"):
+            out = MermaidReportRenderer().render("priors-review", report)
+        else:
+            out = AgentMarkdownRenderer().render("priors-review", report)
+        _write_or_print(out, args.out)
+        return 0
+
+    if args.command == "render":
+        payload = DashboardPayloadRenderer(config).build(
+            history,
+            markers,
+            state_last_refresh=state.last_refresh,
+        )
+        if args.project:
+            payload["summary"] = build_summary(
+                config,
+                history,
+                markers,
+                state_last_refresh=state.last_refresh,
+                project=args.project,
+            )
+        if args.format == "json":
+            out = JsonViewRenderer().render("render", payload)
+        elif args.format == "markdown":
+            out = AgentMarkdownRenderer().render("brief", payload["summary"])
+        else:
+            out = MermaidReportRenderer().render("render", payload)
+        _write_or_print(out, args.out)
+        return 0
+
+    if args.command == "export":
+        payload = DashboardPayloadRenderer(config).build(
+            history,
+            markers,
+            state_last_refresh=state.last_refresh,
+        )
+        if args.out:
+            dest = Path(args.out).expanduser()
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n", encoding="utf-8")
+            print(str(dest))
+        else:
+            print(store.write_latest(payload))
+        return 0
+
+    raise CliError(f"unknown command: {args.command}", valid_options=COMMANDS)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    try:
+        args = parser.parse_args(argv)
+        return _run(args)
+    except CliError as exc:
+        sys.stderr.write(
+            format_cli_error_json(
+                error=exc.message,
+                valid_options=exc.valid_options,
+                suggestion=exc.suggestion,
+                example=exc.example,
+                command=exc.command,
+            )
+        )
+        return exc.code
+    except (ConfigError, CollectorError, TimeParseError) as exc:
+        valid = getattr(exc, "valid_options", ())
+        suggestion = getattr(exc, "suggestion", "")
+        example = getattr(exc, "next_command", "") or "aed --help"
+        sys.stderr.write(
+            format_cli_error_json(
+                error=str(exc),
+                valid_options=valid,
+                suggestion=suggestion,
+                example=example,
+            )
+        )
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
