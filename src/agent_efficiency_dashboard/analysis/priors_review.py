@@ -4,8 +4,13 @@ Implements:
 - High-signal checks first: stale references (flags/verbs/paths absent from --help
   or the file tree), loaded-not-used skills, and recurring errors keyed on normalized
   error strings across distinct sessions.
-- Noise reduction: bloat ranked by bytes * loads, fuzzy duplicates marked candidate
-  unless imperative + object match, and (window, n) + low_n on every finding.
+- Noise reduction: bloat ranked by bytes * loads, exact normalized duplicate lines
+  across files (tagged match=exact), and (window, n) + low_n on every finding.
+- Honest boundary: the deterministic pass is strictly mechanical. Semantic
+  judgments (conflicts, paraphrased duplicates, anti-rules, expired premises,
+  proxies, replacement-ladder classification) come only from a configured
+  SemanticReviewer ([priors.semantic_reviewer]); the report's semantic_review
+  block says whether one ran.
 - Zero-skill retirement gate: --help/error coverage, leftover lines, paired cold A/B
   (>=3 runs each, equal success, <=1 retry with error naming fix) -> retire ready or
   blocked by lines X-Y -> move to <tier>.
@@ -22,12 +27,21 @@ import hashlib
 import json
 import re
 import subprocess
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from agent_efficiency_dashboard.clock import iso, now_utc
 from agent_efficiency_dashboard.config import Config, PriorsAgentConfig
+from agent_efficiency_dashboard.analysis.semantic_reviewer import (
+    SEMANTIC_CHECKS,
+    SemanticReviewError,
+    SemanticReviewInput,
+    NullSemanticReviewer,
+    SemanticReviewer,
+    normalize_semantic_finding,
+    build_semantic_reviewer,
+)
 from agent_efficiency_dashboard.domain.models import MetricPoint
 from agent_efficiency_dashboard.pipeline import current_points
 
@@ -72,17 +86,20 @@ HIGH_SIGNAL_RANK = {
     "unused": 3,
     "bloat": 4,
     "duplicates": 5,
-    "stale_evidence": 6,
-    "expired_premises": 7,
-    "misalignment": 8,
 }
+
+# Exact mechanical checks run by the deterministic pass (plus the --retire gate).
+DETERMINISTIC_CHECKS: tuple[str, ...] = (
+    "stale_refs",
+    "loaded_not_used",
+    "unused",
+    "bloat",
+    "recurring_errors",
+    "duplicates",
+)
 
 FENCE = chr(96) * 3
 BT = chr(96)
-DATE_RE = re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")
-CLAIM_RE = re.compile(r"\b(verified|covered|confirmed|proven|passing)\b", re.IGNORECASE)
-EXPIRED_HINT_RE = re.compile(r"\b(workaround|temporary|temp fix|until fixed|n/a)\b", re.IGNORECASE)
-NEGATIVE_START_RE = re.compile(r"^(?:[-*]\s+)?(?:never|do not|don't|avoid)\b", re.IGNORECASE)
 WS_RE = re.compile(r"\s+")
 FLAG_RE = re.compile(r"(?<![A-Za-z0-9_-])(--[a-z][a-z0-9-]{1,30})\b")
 CODE_CMD_RE = re.compile(BT + r"([a-z][a-z0-9_-]{1,24})\s+([a-z][a-z0-9_-]{1,24})(?:\s+[^" + BT + r"]*)?" + BT)
@@ -345,11 +362,34 @@ def _make_finding(
     }
 
 
+def _semantic_status_block(
+    status: str,
+    provider: str,
+    configured_checks: tuple[str, ...],
+    *,
+    ran: bool,
+    error: dict[str, Any] | None = None,
+    findings_count: int = 0,
+) -> dict[str, Any]:
+    covered = list(configured_checks) if ran else []
+    block: dict[str, Any] = {
+        "status": status,
+        "provider": provider,
+        "checks_covered": covered,
+        "checks_unconfigured": [c for c in SEMANTIC_CHECKS if c not in covered],
+        "findings": findings_count,
+    }
+    if error is not None:
+        block["error"] = error
+    return block
+
+
 class PriorsReviewAnalyzer:
     """Runs high-signal quantitative priors and skills review checks across configured agents."""
 
-    def __init__(self, config: Config) -> None:
+    def __init__(self, config: Config, semantic_reviewer: SemanticReviewer | None = None) -> None:
         self.config = config
+        self.semantic_reviewer = semantic_reviewer or build_semantic_reviewer(config.priors.semantic_reviewer)
 
     def _load_previous_ids(self) -> set[str]:
         state_file = self.config.data_dir / "priors-state.json"
@@ -371,6 +411,65 @@ class PriorsReviewAnalyzer:
             )
         except OSError:
             pass
+
+    def _run_semantic_review(
+        self,
+        *,
+        window_label: str,
+        statements: list[dict[str, Any]],
+        deterministic_findings: list[dict[str, Any]],
+        status_for: Any,
+    ) -> dict[str, Any]:
+        """Run the configured semantic reviewer; never raises, reports errors in the block."""
+        scfg = self.config.priors.semantic_reviewer
+        reviewer = self.semantic_reviewer
+        provider = getattr(reviewer, "provider", "unknown")
+        if isinstance(reviewer, NullSemanticReviewer):
+            block = _semantic_status_block("not_configured", "none", tuple(scfg.checks), ran=False)
+            block["_findings"] = []
+            return block
+        context = SemanticReviewInput(
+            window=window_label,
+            checks=tuple(scfg.checks),
+            statements=tuple(statements),
+            deterministic_findings=tuple(
+                {k: f[k] for k in ("id", "check", "path", "location", "excerpt") if k in f}
+                for f in deterministic_findings
+            ),
+        )
+        try:
+            raw = reviewer.review(context)
+        except SemanticReviewError as exc:
+            block = _semantic_status_block("error", provider, tuple(scfg.checks), ran=False, error=exc.to_dict())
+            block["_findings"] = []
+            return block
+        except Exception as exc:  # a reviewer bug must fail loudly, not crash the report
+            err = SemanticReviewError("reviewer_exception", f"{type(exc).__name__}: {exc}")
+            block = _semantic_status_block("error", provider, tuple(scfg.checks), ran=False, error=err.to_dict())
+            block["_findings"] = []
+            return block
+        try:
+            normalized = [
+                normalize_semantic_finding(item, idx, window_label) for idx, item in enumerate(raw)
+            ]
+        except SemanticReviewError as exc:
+            block = _semantic_status_block("error", provider, tuple(scfg.checks), ran=False, error=exc.to_dict())
+            block["_findings"] = []
+            return block
+        except TypeError:
+            err = SemanticReviewError("invalid_shape", "semantic reviewer must return a list of findings")
+            block = _semantic_status_block("error", provider, tuple(scfg.checks), ran=False, error=err.to_dict())
+            block["_findings"] = []
+            return block
+        out: list[dict[str, Any]] = []
+        for f in normalized:
+            item = dict(f)
+            item["source"] = "semantic"
+            item["status"] = status_for(str(item["id"]))
+            out.append(item)
+        block = _semantic_status_block("ran", provider, tuple(scfg.checks), ran=True, findings_count=len(out))
+        block["_findings"] = out
+        return block
 
     def analyze(
         self,
@@ -479,8 +578,7 @@ class PriorsReviewAnalyzer:
         recurring_corrections: list[dict[str, Any]] = []
         line_locations: dict[str, list[tuple[str, int, str, str]]] = {}
         agent_summaries: list[dict[str, Any]] = []
-
-        stale_cutoff = ts_now - timedelta(days=pconf.stale_days_threshold)
+        statements: list[dict[str, Any]] = []
 
         def status_for(fid: str) -> str:
             return "persisting" if fid in prev_ids else "new"
@@ -724,79 +822,17 @@ class PriorsReviewAnalyzer:
                         norm = _normalize_line(stripped)
                         if len(norm) >= pconf.min_duplicate_line_chars:
                             line_locations.setdefault(norm, []).append((str(fpath), lineno, stripped, owner))
+                        statements.append(
+                            {
+                                "agent": agent.id,
+                                "kind": kind,
+                                "path": str(fpath),
+                                "line": lineno,
+                                "text": stripped[:400],
+                                "owner": owner,
+                            }
+                        )
 
-                        if CLAIM_RE.search(stripped):
-                            for dmatch in DATE_RE.finditer(stripped):
-                                try:
-                                    dt = datetime.strptime(dmatch.group(1), "%Y-%m-%d").replace(tzinfo=ts_now.tzinfo)
-                                except ValueError:
-                                    continue
-                                if dt < stale_cutoff:
-                                    fid = _stable_id("stale_evidence", str(fpath), lineno, dmatch.group(1))
-                                    findings.append(
-                                        _make_finding(
-                                            check="stale_evidence",
-                                            path=str(fpath),
-                                            line_start=lineno,
-                                            line_end=lineno,
-                                            excerpt=stripped,
-                                            evidence={"window": window_label, "n": 1, "claim_date": dmatch.group(1)},
-                                            ladder_tier=2,
-                                            action=f"Re-verify or delete stale claim dated {dmatch.group(1)}.",
-                                            estimated_bytes_saved=len(stripped.encode("utf-8")),
-                                            low_n=False,
-                                            owner=owner,
-                                            status=status_for(fid),
-                                            adds_prose=False,
-                                            agent=agent.id,
-                                            key=dmatch.group(1),
-                                        )
-                                    )
-
-                        if EXPIRED_HINT_RE.search(stripped):
-                            fid = _stable_id("expired_premises", str(fpath), lineno, norm[:40])
-                            findings.append(
-                                _make_finding(
-                                    check="expired_premises",
-                                    path=str(fpath),
-                                    line_start=lineno,
-                                    line_end=lineno,
-                                    excerpt=stripped,
-                                    evidence={"window": window_label, "n": 1},
-                                    ladder_tier=4,
-                                    action="Delete this temporary exemption or workaround if its premise no longer holds.",
-                                    estimated_bytes_saved=len(stripped.encode("utf-8")),
-                                    low_n=False,
-                                    owner=owner,
-                                    status=status_for(fid),
-                                    adds_prose=False,
-                                    agent=agent.id,
-                                    key=norm[:40],
-                                )
-                            )
-
-                        if NEGATIVE_START_RE.match(stripped):
-                            fid = _stable_id("misalignment", str(fpath), lineno, norm[:40])
-                            findings.append(
-                                _make_finding(
-                                    check="misalignment",
-                                    path=str(fpath),
-                                    line_start=lineno,
-                                    line_end=lineno,
-                                    excerpt=stripped,
-                                    evidence={"window": window_label, "n": 1},
-                                    ladder_tier=4,
-                                    action="Rewrite as a positive statement naming the move to make, or replace with a check.",
-                                    estimated_bytes_saved=0,
-                                    low_n=False,
-                                    owner=owner,
-                                    status=status_for(fid),
-                                    adds_prose=True,
-                                    confidence="candidate",
-                                    agent=agent.id,
-                                    key=norm[:40],
-                                )
-                            )
 
             proj_sig_sessions = (
                 error_sessions_by_proj.get(proj_key, {})
@@ -876,13 +912,18 @@ class PriorsReviewAnalyzer:
             sample_text = locs[0][2]
             imp_obj = _imperative_object(sample_text)
             all_same_imp = imp_obj is not None and all(_imperative_object(x[2]) == imp_obj for x in locs)
-            confidence = "confirmed" if all_same_imp else "candidate"
+            # Every duplicate here is an exact normalized-line match across files.
+            # imperative_object_match records whether the lines also share the
+            # same leading (verb, object); paraphrased duplicates are semantic.
+            confidence = "exact"
             cites = [f"{p}:{ln}" for p, ln, _, _ in locs[:6]]
             duplicates.append(
                 {
                     "text": sample_text[:140],
                     "file_count": len(unique_files),
                     "occurrences": len(locs),
+                    "match": "exact",
+                    "imperative_object_match": all_same_imp,
                     "confidence": confidence,
                     "locations": cites,
                 }
@@ -901,6 +942,8 @@ class PriorsReviewAnalyzer:
                         "n": len(unique_files),
                         "occurrences": len(locs),
                         "locations": cites,
+                        "match": "exact",
+                        "imperative_object_match": all_same_imp,
                     },
                     ladder_tier=4,
                     action="Keep one testable sentence in one file and delete the duplicate copies.",
@@ -915,6 +958,18 @@ class PriorsReviewAnalyzer:
                 )
             )
 
+        for f in findings:
+            f["source"] = "deterministic"
+
+        semantic_review = self._run_semantic_review(
+            window_label=window_label,
+            statements=statements,
+            deterministic_findings=findings,
+            status_for=status_for,
+        )
+        findings.extend(semantic_review.pop("_findings"))
+        semantic_failed = semantic_review["status"] == "error"
+
         findings.sort(
             key=lambda f: (
                 -int(f["estimated_bytes_saved"]),
@@ -924,8 +979,10 @@ class PriorsReviewAnalyzer:
         )
 
         current_ids = [f["id"] for f in findings]
-        fixed_ids = sorted(prev_ids - set(current_ids))
-        if persist_state:
+        # A failed semantic reviewer drops its findings; do not report those as fixed
+        # and do not overwrite the saved state with a partial run.
+        fixed_ids = [] if semantic_failed else sorted(prev_ids - set(current_ids))
+        if persist_state and not semantic_failed:
             self._save_current_ids(current_ids)
 
         inventory.sort(key=lambda item: (-int(item["weighted_bytes"]), -int(item["bytes"]), item["path"]))
@@ -942,6 +999,8 @@ class PriorsReviewAnalyzer:
             "positive_statement_principle": POSITIVE_STATEMENT_PRINCIPLE,
             "replacement_ladder": list(REPLACEMENT_LADDER),
             "checklist": list(CHECKLIST_ITEMS),
+            "deterministic_checks": list(DETERMINISTIC_CHECKS),
+            "semantic_review": semantic_review,
             "summary": {
                 "agents_reviewed": len(agent_summaries),
                 "files_scanned": len(inventory),

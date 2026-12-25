@@ -185,6 +185,19 @@ class AgentMarkdownRenderer(ViewRenderer):
             f"- findings: {s['total_findings']} | est bytes saved: {s.get('estimated_bytes_saved_total', 0)} | fixed since last run: {s.get('fixed_since_last_run', 0)}",
             f"- principle: {data['positive_statement_principle']}",
         ]
+        sem = data.get("semantic_review")
+        if sem:
+            covered = ", ".join(sem.get("checks_covered", [])) or "-"
+            pending = ", ".join(sem.get("checks_unconfigured", [])) or "-"
+            lines.append(
+                f"- deterministic checks: {', '.join(data.get('deterministic_checks', []))}"
+            )
+            lines.append(
+                f"- semantic review: {sem.get('status')} (provider: {sem.get('provider')}) | covered: {covered} | needs semantic reviewer: {pending}"
+            )
+            if sem.get("error"):
+                err = sem["error"]
+                lines.append(f"- semantic review error: {err.get('code')}: {err.get('message')}")
         if data.get("agents"):
             lines.extend([
                 "", "## agents", "",
@@ -210,6 +223,8 @@ class AgentMarkdownRenderer(ViewRenderer):
                     flags.append("adds_prose")
                 if f.get("confidence") == "candidate":
                     flags.append("candidate")
+                if f.get("source") == "semantic":
+                    flags.append("semantic")
                 loc = str(f.get("location", f.get("path", ""))).replace("|", "/")
                 act = str(f.get("action", "")).replace("|", "/")
                 lines.append(

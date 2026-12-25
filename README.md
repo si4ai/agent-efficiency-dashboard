@@ -119,6 +119,67 @@ Precedence: CLI flags > environment (`$AED_CONFIG`, `$AED_DATA_DIR`) > `aed.toml
 against collected transcript metrics with zero team-specific coupling:
 
 - **high-signal checks first:** stale references (flags, verbs, or paths missing from `--help` or the tree), loaded-not-used skills, and recurring errors keyed on normalized error strings across sessions.
-- **noise control:** bloat ranked by `bytes * loads`, fuzzy duplicates marked `candidate` unless imperative + object match, and `(window, n)` + `low_n` attached to findings.
+- **noise control:** bloat ranked by `bytes * loads`, exact normalized duplicate lines across files (tagged `match: exact`, with `imperative_object_match`), and `(window, n)` + `low_n` attached to findings.
 - **zero-skill retirement gate (`--retire`):** verifies `--help`/error coverage, lists leftover policy lines, and checks paired cold A/B runs (`>=3` runs each, equal success, `<=1` retry with error naming the fix).
 - **JSON-first findings:** stable `id`, `check`, `location`, `excerpt`, `evidence`, `ladder_tier`, imperative `action`, `estimated_bytes_saved`, `low_n`, `owner` from `aed.toml` globs, `status` (`new|persisting|fixed`), and `adds_prose`.
+
+
+### deterministic checks vs. semantic review
+
+The deterministic pass is strictly mechanical: same input, same output, zero
+model calls. It runs only exact checks whose result can be verified by counting,
+lookup, or string equality:
+
+| check | how it is decided |
+|---|---|
+| `stale_refs` | backticked tool verbs, `--flags`, and paths looked up in configured `--help` output and the file tree |
+| `loaded_not_used` | `skill_loaded_not_used` events counted from transcripts |
+| `unused` | skill load count is 0 in the window |
+| `bloat` | `bytes * loads` above the configured threshold |
+| `recurring_errors` | normalized error signatures counted across distinct sessions |
+| `duplicates` | identical lines after lowercasing and whitespace collapse, across files |
+| `--retire` | `--help` verb/flag coverage, leftover policy lines, paired cold A/B thresholds |
+
+Regex guesses about meaning are not part of this pass. Conflicts, paraphrased
+duplicates, anti-rules, expired premises, proxy metrics, and which rung of the
+replacement ladder a rule can move to are semantic judgments. They need an LLM
+or a trained classifier, so `aed` leaves them to a pluggable
+`SemanticReviewer`.
+
+Every report carries a `semantic_review` block:
+
+```json
+"semantic_review": {
+  "status": "not_configured",
+  "provider": "none",
+  "checks_covered": [],
+  "checks_unconfigured": ["conflicts", "paraphrased_duplicates", "anti_rules", "expired_premises", "proxies", "ladder_classification"]
+}
+```
+
+`status` is `not_configured` (no reviewer set), `ran` (reviewer returned valid
+findings, merged with `source: semantic`), or `error` (reviewer failed or
+returned invalid output; deterministic findings are still reported, a JSON
+`aed.error/1` line goes to stderr, and the command exits 1).
+
+Configure a reviewer command in `aed.toml` to plug in `hybrid-classifier`
+(`hc`) or an LLM script without writing `aed` code:
+
+```toml
+[priors.semantic_reviewer]
+type = "command"
+command = ["python", "./reviewers/semantic_review.py"]
+timeout_seconds = 60
+checks = ["conflicts", "paraphrased_duplicates", "anti_rules", "expired_premises", "proxies", "ladder_classification"]
+```
+
+`aed` writes one compact JSON object (`aed.semantic_review/1`) to the
+command's stdin: `window`, the requested `checks`, `statements` (each prior
+line with `agent`, `kind`, `path`, `line`, `text`, `owner`), and the
+`deterministic_findings`. The command must print a JSON list of findings on
+stdout. Each finding needs `check` and `excerpt` or `action`; `path`,
+`line_start`, `line_end`, `ladder_tier` (1-4), `action`,
+`estimated_bytes_saved`, `evidence`, `owner`, `confidence`, and
+`adds_prose` are optional and filled with defaults. Invalid JSON, a non-list
+result, a bad field, a nonzero exit, or a timeout is reported as a structured
+error (`code`, `message`, and details such as `exit_code` or `stderr`).

@@ -382,6 +382,22 @@ def _run(args: argparse.Namespace) -> int:
         else:
             out = AgentMarkdownRenderer().render("priors-review", report)
         _write_or_print(out, args.out)
+        semantic = report.get("semantic_review", {})
+        if semantic.get("status") == "error":
+            sys.stderr.write(
+                json.dumps(
+                    {
+                        "schema": "aed.error/1",
+                        "command": "priors-review",
+                        "error": "semantic_review_failed",
+                        "semantic_review": semantic,
+                        "hint": "fix or remove [priors.semantic_reviewer] in aed.toml; deterministic findings were still reported",
+                    },
+                    sort_keys=True,
+                )
+                + "\n"
+            )
+            return 1
         return 0
 
     if args.command == "render":

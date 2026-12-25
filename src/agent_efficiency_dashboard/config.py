@@ -76,7 +76,18 @@ PRIORS_KEYS = {
     "owners",
     "help_commands",
     "agents",
+    "semantic_reviewer",
 }
+SEMANTIC_REVIEWER_KEYS = {"type", "command", "timeout_seconds", "env", "checks"}
+SEMANTIC_REVIEWER_TYPES = ("none", "command")
+SEMANTIC_REVIEW_CHECKS = (
+    "conflicts",
+    "paraphrased_duplicates",
+    "anti_rules",
+    "expired_premises",
+    "proxies",
+    "ladder_classification",
+)
 PRIORS_AGENT_KEYS = {"id", "label", "project", "personas", "memories", "skills", "routines"}
 
 
@@ -222,6 +233,17 @@ class PriorsAgentConfig:
 
 
 @dataclass(frozen=True)
+class SemanticReviewerConfig:
+    """[priors.semantic_reviewer]: optional external semantic reviewer (hc or LLM script)."""
+
+    type: str = "none"
+    command: tuple[str, ...] = ()
+    timeout_seconds: float = 60.0
+    env: dict[str, str] = field(default_factory=dict)
+    checks: tuple[str, ...] = SEMANTIC_REVIEW_CHECKS
+
+
+@dataclass(frozen=True)
 class PriorsConfig:
     heavy_bytes_threshold: int = 4096
     recurring_error_threshold: int = 3
@@ -233,6 +255,7 @@ class PriorsConfig:
     owners: dict[str, str] = field(default_factory=dict)
     help_commands: dict[str, tuple[str, ...]] = field(default_factory=dict)
     agents: tuple[PriorsAgentConfig, ...] = ()
+    semantic_reviewer: SemanticReviewerConfig = field(default_factory=SemanticReviewerConfig)
 
 
 @dataclass(frozen=True)
@@ -624,6 +647,48 @@ def _str_tuple(raw: Any) -> tuple[str, ...]:
     raise ConfigError("expected a path string or list of path strings")
 
 
+def _parse_semantic_reviewer(raw: Any) -> SemanticReviewerConfig:
+    if raw is None:
+        return SemanticReviewerConfig()
+    where = "priors.semantic_reviewer"
+    if not isinstance(raw, dict):
+        raise ConfigError(f"'{where}' must be a table ([{where}])")
+    _check_keys(raw, SEMANTIC_REVIEWER_KEYS, where)
+    rtype = str(raw.get("type", "command" if "command" in raw else "none"))
+    if rtype not in SEMANTIC_REVIEWER_TYPES:
+        raise ConfigError(
+            f"invalid type '{rtype}' in {where}",
+            hint='use type = "none" or type = "command"',
+            valid_options=SEMANTIC_REVIEWER_TYPES,
+        )
+    command = _parse_command(raw["command"], f"{where}.command") if "command" in raw else ()
+    if rtype == "command" and not command:
+        raise ConfigError(
+            f'{where}.command is required when type = "command"',
+            hint='set command = ["hc", "review"] or another command that reads JSON on stdin',
+        )
+    timeout = raw.get("timeout_seconds", 60)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        raise ConfigError(f"{where}.timeout_seconds must be a number > 0")
+    env_raw = raw.get("env", {})
+    if not isinstance(env_raw, dict) or not all(isinstance(v, (str, int, float, bool)) for v in env_raw.values()):
+        raise ConfigError(f"{where}.env must be a table of string values")
+    checks = _str_tuple(raw.get("checks")) if "checks" in raw else SEMANTIC_REVIEW_CHECKS
+    bad = [c for c in checks if c not in SEMANTIC_REVIEW_CHECKS]
+    if bad:
+        raise ConfigError(
+            f"unknown semantic check '{bad[0]}' in {where}.checks",
+            valid_options=SEMANTIC_REVIEW_CHECKS,
+        )
+    return SemanticReviewerConfig(
+        type=rtype,
+        command=command,
+        timeout_seconds=float(timeout),
+        env={str(k): str(v) for k, v in env_raw.items()},
+        checks=tuple(checks),
+    )
+
+
 def _parse_priors(raw: Any) -> PriorsConfig:
     if not raw:
         return PriorsConfig()
@@ -663,6 +728,7 @@ def _parse_priors(raw: Any) -> PriorsConfig:
         owners={str(k): str(v) for k, v in dict(raw.get("owners", {})).items()},
         help_commands=help_cmds,
         agents=tuple(agents),
+        semantic_reviewer=_parse_semantic_reviewer(raw.get("semantic_reviewer")),
     )
 
 

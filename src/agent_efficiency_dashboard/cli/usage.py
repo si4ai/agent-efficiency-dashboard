@@ -31,7 +31,16 @@ DESCRIPTIONS = {
     "diff": "Before/after comparison around a marker (--marker) or timestamp (--since).",
     "drags": "Rank the largest efficiency drags by total impact.",
     "entities": "Cross-cutting overall efficiency and per-entity outcomes (unwired slots say not yet wired).",
-    "priors-review": "Automated generic priors and skills review (high-signal checks, JSON-first findings, retirement gate).",
+    "priors-review": (
+        "Generic priors and skills review. The deterministic pass runs only exact mechanical checks "
+        "(stale_refs from --help and the file tree, loaded_not_used, unused, bloat by bytes * loads, "
+        "normalized cross-session recurring_errors, exact normalized duplicates) plus the --retire gate. "
+        "Semantic checks (conflicts, paraphrased_duplicates, anti_rules, expired_premises, proxies, "
+        "ladder_classification) run only when [priors.semantic_reviewer] configures a command "
+        "(for example hybrid-classifier or an LLM script) that reads JSON on stdin and returns a JSON list "
+        "of findings; the semantic_review block in the output reports not_configured, ran, or error. "
+        "Exit 1 when a configured semantic reviewer fails."
+    ),
     "render": "Render full efficiency report as dynamic Markdown+Mermaid, compact Markdown, or JSON.",
     "export": "Write latest.json dashboard payload and print its path.",
 }

@@ -112,3 +112,17 @@ personas = ["./priors/worker-alpha/persona.md"]
 memories = ["./priors/worker-alpha/memory.md"]
 skills = ["./priors/skills/*.md"]
 routines = ["./priors/worker-alpha/routines.md"]
+
+
+# Optional semantic reviewer for priors review. The deterministic pass only runs
+# exact mechanical checks; conflicts, paraphrased duplicates, anti-rules, expired
+# premises, proxies, and replacement-ladder classification need a semantic
+# reviewer (for example hybrid-classifier 'hc' or an LLM script).
+# The command reads one JSON object (aed.semantic_review/1) on stdin and must
+# print a JSON list of findings in the aed finding schema on stdout.
+# Leave type = "none" (the default) to skip semantic review.
+# [priors.semantic_reviewer]
+# type = "command"
+# command = ["python", "./reviewers/semantic_review.py"]
+# timeout_seconds = 60
+# checks = ["conflicts", "paraphrased_duplicates", "anti_rules", "expired_premises", "proxies", "ladder_classification"]
