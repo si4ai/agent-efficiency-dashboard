@@ -68,6 +68,191 @@ def _skill_name(event: dict[str, Any]) -> str:
     return ""
 
 
+
+def _content_chars(value: Any) -> int:
+    """Character count of a tool result payload (string, or list of text blocks)."""
+    if value is None:
+        return 0
+    if isinstance(value, str):
+        return len(value)
+    if isinstance(value, list):
+        total = 0
+        for item in value:
+            if isinstance(item, dict):
+                total += _content_chars(item.get("text") if "text" in item else item.get("content"))
+            else:
+                total += len(str(item))
+        return total
+    if isinstance(value, dict):
+        if "text" in value or "content" in value:
+            return _content_chars(value.get("text") if "text" in value else value.get("content"))
+        return len(json.dumps(value, sort_keys=True))
+    return len(str(value))
+
+
+def _content_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "\n".join(_content_text(item) for item in value)
+    if isinstance(value, dict):
+        if "text" in value:
+            return _content_text(value.get("text"))
+        if "content" in value:
+            return _content_text(value.get("content"))
+        return json.dumps(value, sort_keys=True)
+    return str(value)
+
+
+def _flags(ev: dict[str, Any]) -> set[str]:
+    raw = ev.get("flags")
+    if isinstance(raw, list):
+        return {str(f).lower() for f in raw}
+    if isinstance(raw, str):
+        return {raw.lower()}
+    return set()
+
+
+def _exit_codes(ev: dict[str, Any]) -> list[int]:
+    codes: list[int] = []
+    for key in ("exit_code", "exit", "returncode", "status_code"):
+        raw = ev.get(key)
+        values = raw if isinstance(raw, list) else [raw]
+        for v in values:
+            if isinstance(v, bool) or v is None:
+                continue
+            if isinstance(v, (int, float)):
+                codes.append(int(v))
+            elif isinstance(v, str) and v.strip().lstrip("-").isdigit():
+                codes.append(int(v.strip()))
+    return codes
+
+
+_USE_KINDS = {"tu", "tool_use", "call", "tool_call", "function_call", "use"}
+_RESULT_KINDS = {"tr", "tool_result", "result", "function_call_output", "tool_result_block"}
+_USER_KINDS = {"user", "wake", "human"}
+
+
+def _stamp(rec: dict[str, Any], inner: dict[str, Any] | None = None) -> Any:
+    for src in (rec, inner or {}):
+        for key in ("ts", "timestamp", "created_at", "time"):
+            if src.get(key) is not None:
+                return src[key]
+    return None
+
+
+def _normalize_block(block: dict[str, Any], ts: Any) -> dict[str, Any] | None:
+    btype = str(block.get("type") or "").lower()
+    ev = dict(block)
+    if ts is not None and ev.get("ts") is None:
+        ev["ts"] = ts
+    if btype in _USE_KINDS or (btype == "function" and isinstance(block.get("function"), dict)):
+        ev["t"] = "tu"
+        if not ev.get("n") and isinstance(block.get("function"), dict):
+            ev["n"] = block["function"].get("name")
+            ev.setdefault("cmd", block["function"].get("arguments"))
+        return ev
+    if btype in _RESULT_KINDS:
+        ev["t"] = "tr"
+        return ev
+    return None
+
+
+def normalize_record(rec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Flatten one transcript record into canonical events with t in {user, tu, tr}.
+
+    Handles flat events (t/type), compact export records (k = use|result|text with
+    role), nested chat messages (message.content or content lists holding
+    tool_use / tool_result blocks), and assistant tool_calls arrays.
+    """
+    inner = rec.get("message") if isinstance(rec.get("message"), dict) else None
+    role = str(rec.get("role") or (inner or {}).get("role") or "").lower()
+    rtype = str(rec.get("type") or "").lower()
+    ts = _stamp(rec, inner)
+
+    content: Any = None
+    if inner is not None and isinstance(inner.get("content"), list):
+        content = inner["content"]
+    elif isinstance(rec.get("content"), list):
+        content = rec["content"]
+    if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") for b in content):
+        out: list[dict[str, Any]] = []
+        for block in content:
+            if isinstance(block, dict):
+                norm = _normalize_block(block, ts)
+                if norm is not None:
+                    out.append(norm)
+        if out:
+            return out
+        if role in ("user", "human") or rtype in ("user", "human"):
+            ev = dict(rec)
+            ev["t"] = "user"
+            if ts is not None:
+                ev["ts"] = ts
+            return [ev]
+        return [rec]
+
+    tool_calls = rec.get("tool_calls") or (inner or {}).get("tool_calls")
+    if isinstance(tool_calls, list) and tool_calls:
+        out = []
+        for tc in tool_calls:
+            if isinstance(tc, dict):
+                norm = _normalize_block({**tc, "type": tc.get("type") or "tool_call"}, ts)
+                if norm is not None:
+                    out.append(norm)
+        return out or [rec]
+
+    if role == "tool" or rtype == "tool":
+        ev = dict(rec)
+        ev["t"] = "tr"
+        if ts is not None:
+            ev["ts"] = ts
+        if inner is not None and "content" not in ev:
+            ev["content"] = inner.get("content")
+        return [ev]
+
+    k = str(rec.get("k") or "").lower()
+    if k:
+        ev = dict(rec)
+        if ts is not None:
+            ev["ts"] = ts
+        if k == "use":
+            ev["t"] = "tu"
+            return [ev]
+        if k == "result":
+            ev["t"] = "tr"
+            return [ev]
+        if k == "text" and role in ("user", "human"):
+            ev["t"] = "user"
+            return [ev]
+        return [ev]
+
+    if rtype in _USE_KINDS or rtype in _RESULT_KINDS or rtype in _USER_KINDS or rec.get("t"):
+        if ts is not None and rec.get("ts") is None:
+            ev = dict(rec)
+            ev["ts"] = ts
+            return [ev]
+        return [rec]
+
+    if role in ("user", "human"):
+        ev = dict(rec)
+        ev["t"] = "user"
+        if ts is not None:
+            ev["ts"] = ts
+        return [ev]
+    return [rec]
+
+
+def normalize_records(recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for rec in recs:
+        if isinstance(rec, dict):
+            out.extend(normalize_record(rec))
+    return out
+
+
 def _load_transcript_file(path: Path) -> list[tuple[str, list[dict[str, Any]], datetime | None, str]]:
     text = path.read_text(encoding="utf-8", errors="replace").strip()
     if not text:
@@ -88,14 +273,24 @@ def _load_transcript_file(path: Path) -> list[tuple[str, list[dict[str, Any]], d
     if isinstance(raw, list):
         return [("main", [r for r in raw if isinstance(r, dict)], None, "")]
     if isinstance(raw, dict):
+        for container in ("recs", "messages", "events", "records"):
+            if isinstance(raw.get(container), list):
+                run_at = parse_time(raw["at"]) if raw.get("at") else None
+                return [(str(raw.get("id", "main")), raw[container], run_at, str(raw.get("excerpt", "")))]
         if "recs" in raw and isinstance(raw["recs"], list):
             run_at = parse_time(raw["at"]) if raw.get("at") else None
             return [(str(raw.get("id", "main")), raw["recs"], run_at, str(raw.get("excerpt", "")))]
         sessions = []
         for sid, val in raw.items():
-            if isinstance(val, dict) and isinstance(val.get("recs"), list):
-                run_at = parse_time(val["at"]) if val.get("at") else None
-                sessions.append((str(sid), val["recs"], run_at, str(val.get("excerpt", ""))))
+            if isinstance(val, list):
+                sessions.append((str(sid), [r for r in val if isinstance(r, dict)], None, ""))
+                continue
+            if isinstance(val, dict):
+                for container in ("recs", "messages", "events", "records"):
+                    if isinstance(val.get(container), list):
+                        run_at = parse_time(val["at"]) if val.get("at") else None
+                        sessions.append((str(sid), val[container], run_at, str(val.get("excerpt", ""))))
+                        break
         return sessions
     return []
 
@@ -170,6 +365,7 @@ class TranscriptCollector(CollectorAdapter):
         refresh_ts: datetime,
         result: CollectResult,
     ) -> None:
+        recs = normalize_records(recs)
         stamps: list[datetime | None] = [None] * len(recs)
         last: datetime | None = None
         for i, ev in enumerate(recs):
@@ -302,7 +498,12 @@ class TranscriptCollector(CollectorAdapter):
                 continue
 
             if kind in ("tr", "tool_result", "result"):
-                chars = float(ev.get("ch") or ev.get("chars") or len(str(ev.get("content") or "")))
+                if ev.get("ch") is not None or ev.get("chars") is not None:
+                    chars = float(ev.get("ch") or ev.get("chars") or 0)
+                elif ev.get("len") is not None and isinstance(ev.get("len"), (int, float)):
+                    chars = float(ev["len"])
+                else:
+                    chars = float(_content_chars(ev.get("content") if "content" in ev else ev.get("output")))
                 if chars > 0:
                     result.points.append(
                         MetricPoint(
@@ -330,11 +531,24 @@ class TranscriptCollector(CollectorAdapter):
                             )
                         )
                         pending_skill = None
-                failed = bool(ev.get("err") or ev.get("shell_nonzero") or ev.get("failed"))
-                if not failed and ev.get("exit_code") not in (None, 0):
+                flags = _flags(ev)
+                failed = bool(
+                    ev.get("err")
+                    or ev.get("shell_nonzero")
+                    or ev.get("failed")
+                    or ev.get("is_error")
+                    or ev.get("success") is False
+                    or flags & {"shell_nonzero", "error", "failed", "is_error"}
+                )
+                if not failed and any(code != 0 for code in _exit_codes(ev)):
                     failed = True
                 if failed:
-                    raw_err = str(ev.get("error") or ev.get("err_msg") or ev.get("content") or "")
+                    raw_err = str(
+                        ev.get("error")
+                        or ev.get("err_msg")
+                        or _content_text(ev.get("content") if "content" in ev else ev.get("output"))
+                        or ""
+                    )
                     err_sig = normalize_error_string(raw_err)
                     fdims = {"session": sid}
                     if err_sig:
@@ -351,7 +565,7 @@ class TranscriptCollector(CollectorAdapter):
                             dims=fdims,
                         )
                     )
-                if ev.get("tb") or ev.get("traceback"):
+                if ev.get("tb") or ev.get("traceback") or "traceback" in flags:
                     result.points.append(
                         MetricPoint(
                             ts=ts,
@@ -364,7 +578,7 @@ class TranscriptCollector(CollectorAdapter):
                             dims={"session": sid},
                         )
                     )
-                if ev.get("trunc") or ev.get("truncated"):
+                if ev.get("trunc") or ev.get("truncated") or "truncated" in flags:
                     result.points.append(
                         MetricPoint(
                             ts=ts,

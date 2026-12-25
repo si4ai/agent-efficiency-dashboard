@@ -199,6 +199,75 @@ def _extract_skill_refs(text: str) -> tuple[set[str], set[tuple[str, str]]]:
     return flags, verbs
 
 
+
+_PLACEHOLDER_SEGMENTS = {"owner", "repo", "foo", "bar", "baz", "path", "to", "your-repo", "your_repo", "example"}
+_VERSION_PLACEHOLDER_RE = re.compile(r"^(?:v)?[xyz](?:\.[xyz])+$|^[xyz]$|^[nN]$|^\d*\.?[xyz]$", re.IGNORECASE)
+_SHARED_FILE_CHECKS = {"unused", "bloat", "stale_refs", "loaded_not_used"}
+
+
+def _is_placeholder_ref(ref: str) -> bool:
+    """True for template or placeholder path patterns that are not real local files.
+
+    Examples: release/X.Y.Z, X.Y.Z, <name>/file.md, {repo}/x.md, owner/repo,
+    path/to/file.md, foo/bar.md.
+    """
+    text = str(ref or "").strip()
+    if not text:
+        return False
+    if any(ch in text for ch in "<>{}*") or "..." in text or chr(0x2026) in text:
+        return True
+    parts = [seg for seg in text.replace("\\", "/").split("/") if seg and seg not in (".", "..")]
+    if not parts:
+        return False
+    lowered = [seg.lower() for seg in parts]
+    if "path" in lowered and "to" in lowered and lowered.index("path") < lowered.index("to"):
+        return True
+    if len(lowered) >= 2 and lowered[0] in ("owner", "foo") and lowered[1].split(".")[0] in ("repo", "bar", "baz"):
+        return True
+    for seg in parts:
+        stem = seg
+        if _VERSION_PLACEHOLDER_RE.match(stem):
+            return True
+        # release/X.Y.Z style: every dot-separated piece is a single placeholder letter
+        pieces = [pc for pc in stem.split(".") if pc]
+        if len(pieces) >= 2 and all(pc.lower() in ("x", "y", "z", "n") for pc in pieces):
+            return True
+    return False
+
+
+def _dedupe_shared_file_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse file-level findings repeated once per agent that shares the file.
+
+    The kept finding lists every affected agent in evidence["agents"] and joins
+    them in the "agent" field when more than one agent shares the file.
+    """
+    out: list[dict[str, Any]] = []
+    index: dict[tuple[str, str], dict[str, Any]] = {}
+    for f in findings:
+        if f.get("check") not in _SHARED_FILE_CHECKS:
+            out.append(f)
+            continue
+        key = (str(f.get("check")), str(f.get("id")))
+        agent = str(f.get("agent", ""))
+        kept = index.get(key)
+        if kept is None:
+            kept = dict(f)
+            kept["evidence"] = dict(f.get("evidence") or {})
+            kept["evidence"]["agents"] = [agent] if agent else []
+            index[key] = kept
+            out.append(kept)
+            continue
+        agents = kept["evidence"]["agents"]
+        if agent and agent not in agents:
+            agents.append(agent)
+    for kept in index.values():
+        agents = kept["evidence"]["agents"]
+        if len(agents) > 1:
+            kept["agent"] = ",".join(agents)
+            kept["evidence"]["shared_by"] = len(agents)
+    return out
+
+
 def evaluate_retirement(
     skill_path: Path,
     *,
@@ -583,6 +652,13 @@ class PriorsReviewAnalyzer:
         def status_for(fid: str) -> str:
             return "persisting" if fid in prev_ids else "new"
 
+        skill_sharers: dict[Path, list[PriorsAgentConfig]] = {}
+        for sharer in agents:
+            for spath in _expand_patterns(sharer.skills, base_dir):
+                bucket = skill_sharers.setdefault(spath, [])
+                if all(existing.id != sharer.id for existing in bucket):
+                    bucket.append(sharer)
+
         for agent in agents:
             buckets = [
                 ("persona", _expand_patterns(agent.personas, base_dir)),
@@ -614,16 +690,28 @@ class PriorsReviewAnalyzer:
                     loads = 0
                     not_used = 0
                     if kind == "skill":
-                        loads = (
-                            skill_loads_global.get(skey, 0)
-                            if proj_key == "all"
-                            else skill_loads_by_proj.get((proj_key, skey), 0)
-                        )
-                        not_used = (
-                            loaded_not_used_global.get(skey, 0)
-                            if proj_key == "all"
-                            else loaded_not_used_by_proj.get((proj_key, skey), 0)
-                        )
+                        sharers = skill_sharers.get(fpath, [agent])
+                        if len(sharers) > 1:
+                            share_projects = {a.project.lower() for a in sharers}
+                            if "all" in share_projects:
+                                loads = skill_loads_global.get(skey, 0)
+                                not_used = loaded_not_used_global.get(skey, 0)
+                            else:
+                                loads = sum(skill_loads_by_proj.get((sp, skey), 0) for sp in share_projects)
+                                not_used = sum(
+                                    loaded_not_used_by_proj.get((sp, skey), 0) for sp in share_projects
+                                )
+                        else:
+                            loads = (
+                                skill_loads_global.get(skey, 0)
+                                if proj_key == "all"
+                                else skill_loads_by_proj.get((proj_key, skey), 0)
+                            )
+                            not_used = (
+                                loaded_not_used_global.get(skey, 0)
+                                if proj_key == "all"
+                                else loaded_not_used_by_proj.get((proj_key, skey), 0)
+                            )
                     else:
                         loads = max(1, proj_sessions)
 
@@ -632,6 +720,8 @@ class PriorsReviewAnalyzer:
                     for lineno, raw_line in enumerate(text.splitlines(), 1):
                         for pm in PATH_REF_RE.finditer(raw_line):
                             ref_rel = pm.group(1)
+                            if _is_placeholder_ref(ref_rel):
+                                continue
                             candidate = fpath.parent / ref_rel
                             alt = base_dir / ref_rel
                             if not candidate.exists() and not alt.exists():
@@ -903,6 +993,22 @@ class PriorsReviewAnalyzer:
                     "total_errors": total_cross_session_errs,
                 }
             )
+
+        findings = _dedupe_shared_file_findings(findings)
+        seen_unused: set[str] = set()
+        deduped_unused: list[dict[str, Any]] = []
+        for item in unused_skills:
+            if item["path"] in seen_unused:
+                for kept in deduped_unused:
+                    if kept["path"] == item["path"]:
+                        agents_list = kept.setdefault("agents", [kept["agent"]])
+                        if item["agent"] not in agents_list:
+                            agents_list.append(item["agent"])
+                        break
+                continue
+            seen_unused.add(item["path"])
+            deduped_unused.append(dict(item))
+        unused_skills = deduped_unused
 
         duplicates: list[dict[str, Any]] = []
         for norm, locs in sorted(line_locations.items()):
