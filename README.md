@@ -9,6 +9,13 @@ specific vendor, model, or agent platform; you declare where your files and
 commands are in `aed.toml`. Ready-to-copy configs live in
 [`examples/recipes/`](examples/recipes/).
 
+**Measuring and tracking skills is a first-class feature of `aed`.** Skills,
+prompts, and priors are where agents pick up rules, and `aed` measures them
+over time so inefficient or ineffective rules and bloated prose can be weeded
+out, prose rules can be replaced through the replacement ladder, and
+anti-rules can be surfaced. Each of these improves both agent token
+efficiency and outcome effectiveness, for cold and long-running agents alike.
+
 ## the problem
 
 Agent context is finite and noisy. Written rules in personas, memories, and
@@ -120,6 +127,50 @@ All of these checks in the deterministic pass run at 0 LLM tokens. An optional
 `SemanticReviewer` hook (`[priors.semantic_reviewer]`, backed by a local
 classifier such as `hc` or by an LLM script) covers meaning-level checks such
 as conflicts, paraphrased duplicates, anti-rules, and expired premises.
+
+## measuring and tracking skills
+
+Skills are tracked as a first-class input, not an afterthought. `aed` reads
+skill files (and the prompts and priors next to them) and joins them with
+transcript history, so each skill can be followed across refreshes: how large
+it is, how often it is loaded, whether it is used after loading, and which
+normalized errors keep recurring in the sessions around it.
+
+What the skills review is for:
+
+- **weed out inefficient rules and bloated prose:** skills ranked by
+  `bytes * loads`, unused skills, and loaded-not-used skills show prose that
+  costs tokens on every load without changing behavior.
+- **weed out ineffective rules:** stale references (flags, verbs, or paths
+  that no longer exist in `--help` or the tree), exact duplicate lines across
+  files, and recurring normalized errors show rules that no longer do what
+  they were written for.
+- **replace prose rules through the replacement ladder:** each finding
+  carries a `ladder_tier` and an imperative action, pointing to a code check,
+  a loud failure, a safe default, or one testable sentence, and the
+  zero-skill retirement gate (`--retire`) checks that `--help` and error
+  messages cover a skill before it is removed.
+- **surface anti-rules:** prohibitive "do not do X" rules that prime the
+  failure they forbid are meaning-level findings, reported by the optional
+  `SemanticReviewer` hook (a local classifier such as `hc`, or an LLM
+  script) and listed as unconfigured until a reviewer is set.
+
+Why it matters for both goals:
+
+- **token efficiency:** every rule removed, shortened, or moved into code or
+  `--help` is context the agent no longer loads, on every cold start and on
+  every turn of a long-running thread.
+- **outcome effectiveness:** rules that are stale, duplicated, contradictory,
+  or phrased as anti-rules mislead the agent; replacing them with checks or
+  positive priors reduces retries and failures. `aed mark` and `aed diff`
+  compare skill loads, waste, and outcomes before and after a skill change,
+  so a cleanup is kept only when it measurably helped.
+
+For cold agents, this review targets the static skills and prompts reloaded
+on every fresh session. For long-running agents, it also tracks durable
+priors over time, where anti-rules and stale premises accumulate. The
+[`skills-and-priors-only` recipe](examples/recipes/skills-and-priors-only.toml)
+runs this review with no transcripts at all.
 
 ## data flow and token cost
 
