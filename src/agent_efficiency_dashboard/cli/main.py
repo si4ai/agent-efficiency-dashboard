@@ -120,6 +120,41 @@ class SelfDescribingParser(argparse.ArgumentParser):
         )
 
 
+TEXT_FORMATS = ("markdown", "md", "json")
+REPORT_FORMATS = ("markdown", "md", "mermaid", "markdown-mermaid", "json")
+RENDER_FORMATS = ("mermaid", "markdown-mermaid", "markdown", "md", "json")
+
+
+def _add_output_format_flags(
+    p: argparse.ArgumentParser,
+    *,
+    default: str,
+    choices: tuple[str, ...],
+    lower: bool = False,
+) -> None:
+    """add --format (md alias for markdown) plus --md and --json shorthands."""
+    fmt_help = f"output format (default: {default}); md is an alias for markdown."
+    md_help = "shorthand for --format markdown."
+    json_help = "shorthand for --format json."
+    if not lower:
+        fmt_help = fmt_help[0].upper() + fmt_help[1:]
+        md_help = md_help[0].upper() + md_help[1:]
+        json_help = json_help[0].upper() + json_help[1:]
+    p.add_argument("--format", default=default, choices=choices, help=fmt_help)
+    p.add_argument("--md", action="store_true", help=md_help)
+    p.add_argument("--json", action="store_true", help=json_help)
+
+
+def _output_format(args: Any) -> str:
+    """resolve the output format: --json wins, then --md, then --format (md means markdown)."""
+    if getattr(args, "json", False):
+        return "json"
+    if getattr(args, "md", False):
+        return "markdown"
+    fmt = getattr(args, "format", "markdown")
+    return "markdown" if fmt == "md" else fmt
+
+
 def _add_common_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--data-dir", default=None, help="Data directory (overrides $AED_DATA_DIR, default: .aed-data).")
     p.add_argument("--config", default=None, help="Path to aed.toml (overrides $AED_CONFIG, default: <data-dir>/aed.toml).")
@@ -149,11 +184,12 @@ def build_parser() -> SelfDescribingParser:
         _add_common_flags(p)
         return p  # type: ignore[return-value]
 
-    add_cmd("init")
+    p_init = add_cmd("init")
+    _add_output_format_flags(p_init, default="markdown", choices=TEXT_FORMATS)
 
     p_ref = add_cmd("refresh")
     p_ref.add_argument("--collector", default=None, help="Run only one named collector.")
-    p_ref.add_argument("--json", action="store_true", help="Print structured JSON.")
+    _add_output_format_flags(p_ref, default="markdown", choices=TEXT_FORMATS)
 
     p_mark = add_cmd("mark")
     p_mark.add_argument("--label", required=True, help="Short label for the change.")
@@ -162,29 +198,29 @@ def build_parser() -> SelfDescribingParser:
     p_mark.add_argument("--at", default=None, help="ISO-8601 UTC timestamp (default: now).")
     p_mark.add_argument("--hypothesis", default="", help="Expected efficiency impact.")
     p_mark.add_argument("--ref", default="", help="Optional commit, PR or URL reference.")
-    p_mark.add_argument("--json", action="store_true", help="Print structured JSON.")
+    _add_output_format_flags(p_mark, default="markdown", choices=TEXT_FORMATS)
 
     p_brief = add_cmd("brief")
     p_brief.add_argument("--project", default=None, help="Filter to one project or agent.")
-    p_brief.add_argument("--json", action="store_true", help="Print structured JSON.")
+    _add_output_format_flags(p_brief, default="markdown", choices=TEXT_FORMATS)
 
     p_diff = add_cmd("diff")
     p_diff.add_argument("--marker", default=None, help="Marker id or label to diff around.")
     p_diff.add_argument("--since", default=None, help="ISO-8601 UTC split timestamp.")
     p_diff.add_argument("--window", default=None, help="Half-window duration around split (e.g. 24h, 7d).")
     p_diff.add_argument("--project", default=None, help="Filter to one project or agent.")
-    p_diff.add_argument("--json", action="store_true", help="Print structured JSON.")
+    _add_output_format_flags(p_diff, default="markdown", choices=TEXT_FORMATS)
 
     p_drags = add_cmd("drags")
     p_drags.add_argument("--project", default=None, help="Filter to one project or agent.")
     p_drags.add_argument("--metric", default=None, help="Filter to one metric.")
     p_drags.add_argument("--limit", type=int, default=None, help="Maximum rows to display.")
-    p_drags.add_argument("--json", action="store_true", help="Print structured JSON.")
+    _add_output_format_flags(p_drags, default="markdown", choices=TEXT_FORMATS)
 
     p_ent = add_cmd("entities")
     p_ent.add_argument("--entity", default=None, help="Filter to one entity id or label.")
     p_ent.add_argument("--since", default=None, help="Only include points on or after ISO-8601 UTC timestamp.")
-    p_ent.add_argument("--json", action="store_true", help="Print structured JSON.")
+    _add_output_format_flags(p_ent, default="markdown", choices=TEXT_FORMATS)
 
     p_priors = add_cmd("priors-review")
     p_priors.add_argument("--agent", default=None, help="Filter to one agent id, label or project.")
@@ -195,9 +231,8 @@ def build_parser() -> SelfDescribingParser:
     p_priors.add_argument("--help-cmd", default=None, help="Command to capture tool --help output for --retire (e.g. 'aed --help').")
     p_priors.add_argument("--ab-results", default=None, help="JSON file with paired cold A/B results for --retire.")
     p_priors.add_argument("--persist", action="store_true", help="Save finding IDs to priors-state.json for new/persisting/fixed tracking.")
-    p_priors.add_argument("--format", default="markdown", choices=("markdown", "mermaid", "markdown-mermaid", "json"), help="Output format (default: markdown).")
+    _add_output_format_flags(p_priors, default="markdown", choices=REPORT_FORMATS)
     p_priors.add_argument("--out", default=None, help="Write rendered output to a file path.")
-    p_priors.add_argument("--json", action="store_true", help="Shorthand for --format json.")
     p_priors.add_argument(
         "--classifier-mode",
         default="off",
@@ -216,7 +251,7 @@ def build_parser() -> SelfDescribingParser:
     )
 
     p_ren = add_cmd("render")
-    p_ren.add_argument("--format", default="mermaid", choices=("mermaid", "markdown-mermaid", "markdown", "json"), help="Output format (default: mermaid).")
+    _add_output_format_flags(p_ren, default="mermaid", choices=RENDER_FORMATS)
     p_ren.add_argument("--project", default=None, help="Filter to one project or agent.")
     p_ren.add_argument("--out", default=None, help="Write report to a file path instead of stdout.")
 
@@ -229,9 +264,8 @@ def build_parser() -> SelfDescribingParser:
     p_ses.add_argument("--livelock-repeats", type=int, default=None, help="consecutive failures of the same tool that count as a livelock (default 3, minimum 2).")
     p_ses.add_argument("--compaction-cache-hit-drop", type=float, default=None, help="cache-hit ratio drop after compaction that counts as a cliff (default 0.30).")
     p_ses.add_argument("--compaction-spike-ratio", type=float, default=None, help="input-token ratio after vs before compaction that counts as a spike (default 1.5).")
-    p_ses.add_argument("--format", default="markdown", choices=("markdown", "mermaid", "markdown-mermaid", "json"), help="output format (default: markdown).")
+    _add_output_format_flags(p_ses, default="markdown", choices=REPORT_FORMATS, lower=True)
     p_ses.add_argument("--out", default=None, help="write rendered output to a file path.")
-    p_ses.add_argument("--json", action="store_true", help="shorthand for --format json.")
     p_ses.add_argument(
         "--classifier-mode",
         default="off",
@@ -251,6 +285,7 @@ def build_parser() -> SelfDescribingParser:
 
     p_exp = add_cmd("export")
     p_exp.add_argument("--out", default=None, help="Output path for latest.json (default: <data-dir>/latest.json).")
+    _add_output_format_flags(p_exp, default="markdown", choices=TEXT_FORMATS)
 
     return root
 
@@ -284,9 +319,25 @@ def _run(args: argparse.Namespace) -> int:
         if not config_path.exists():
             config_path.parent.mkdir(parents=True, exist_ok=True)
             config_path.write_text(STARTER_CONFIG, encoding="utf-8")
-            print(f"initialized {data_dir} and wrote starter config: {config_path}")
+            wrote = True
+            message = f"initialized {data_dir} and wrote starter config: {config_path}"
         else:
-            print(f"data dir ready: {data_dir} (kept existing config: {config_path})")
+            wrote = False
+            message = f"data dir ready: {data_dir} (kept existing config: {config_path})"
+        if _output_format(args) == "json":
+            sys.stdout.write(
+                JsonViewRenderer().render(
+                    "init",
+                    {
+                        "data_dir": str(data_dir),
+                        "config_path": str(config_path),
+                        "config_written": wrote,
+                        "message": message,
+                    },
+                )
+            )
+        else:
+            print(message)
         return 0
 
     if args.command == "priors-review" and args.retire:
@@ -309,7 +360,7 @@ def _run(args: argparse.Namespace) -> int:
                 )
             ab_data = json.loads(ab_path.read_text(encoding="utf-8"))
         gate = evaluate_retirement(skill_path, help_command=help_cmd, ab_results=ab_data)
-        fmt = "json" if args.json else args.format
+        fmt = _output_format(args)
         if fmt == "json":
             out = JsonViewRenderer().render("retire", gate)
         else:
@@ -322,7 +373,7 @@ def _run(args: argparse.Namespace) -> int:
 
     if args.command == "refresh":
         outcome = RefreshService(config, store, registry).refresh(collector_name=args.collector)
-        renderer = JsonViewRenderer() if args.json else AgentMarkdownRenderer()
+        renderer = JsonViewRenderer() if _output_format(args) == "json" else AgentMarkdownRenderer()
         sys.stdout.write(renderer.render("refresh", outcome.to_dict()))
         return 1 if outcome.collectors_failed and outcome.points_added == 0 else 0
 
@@ -340,7 +391,7 @@ def _run(args: argparse.Namespace) -> int:
             ref=args.ref,
         )
         store.append_marker(marker)
-        if args.json:
+        if _output_format(args) == "json":
             sys.stdout.write(JsonViewRenderer().render("mark", marker.to_dict()))
         else:
             print(f"recorded marker {marker.id} ({marker.kind}) at {iso(marker.ts)}: {marker.label}")
@@ -360,7 +411,7 @@ def _run(args: argparse.Namespace) -> int:
         )
         sessions = analyze_sessions(config, project=args.project)
         summary["sessions"] = sessions
-        if args.json:
+        if _output_format(args) == "json":
             sys.stdout.write(JsonViewRenderer().render("brief", summary))
         else:
             text = AgentMarkdownRenderer().render("brief", summary)
@@ -378,7 +429,7 @@ def _run(args: argparse.Namespace) -> int:
             limit=args.limit,
         )
         rows = [d.to_dict() for d in drags]
-        renderer = JsonViewRenderer() if args.json else AgentMarkdownRenderer()
+        renderer = JsonViewRenderer() if _output_format(args) == "json" else AgentMarkdownRenderer()
         sys.stdout.write(
             renderer.render("drags", rows, meta={"project": args.project, "metric": args.metric})
         )
@@ -388,7 +439,7 @@ def _run(args: argparse.Namespace) -> int:
         if not args.marker and not args.since:
             raise CliError(
                 "diff requires --marker or --since",
-                valid_options=("--marker", "--since", "--window", "--project", "--json"),
+                valid_options=("--marker", "--since", "--window", "--project", "--format", "--md", "--json"),
                 suggestion="--marker",
                 example="aed diff --marker m1",
                 command="diff",
@@ -423,14 +474,14 @@ def _run(args: argparse.Namespace) -> int:
             marker=chosen_marker,
             project=proj,
         )
-        renderer = JsonViewRenderer() if args.json else AgentMarkdownRenderer()
+        renderer = JsonViewRenderer() if _output_format(args) == "json" else AgentMarkdownRenderer()
         sys.stdout.write(renderer.render("diff", dres.to_dict()))
         return 0
 
     if args.command == "entities":
         since_dt = parse_time(args.since) if args.since else None
         report = EntityReportBuilder(config).build(history, entity_filter=args.entity, since=since_dt)
-        renderer = JsonViewRenderer() if args.json else AgentMarkdownRenderer()
+        renderer = JsonViewRenderer() if _output_format(args) == "json" else AgentMarkdownRenderer()
         sys.stdout.write(renderer.render("entities", report))
         return 0
 
@@ -447,7 +498,7 @@ def _run(args: argparse.Namespace) -> int:
             persist_state=args.persist,
             statement_sink=statements if shadow_on else None,
         )
-        fmt = "json" if args.json else args.format
+        fmt = _output_format(args)
         if fmt == "json":
             out = JsonViewRenderer().render("priors-review", report)
         elif fmt in ("mermaid", "markdown-mermaid"):
@@ -497,7 +548,7 @@ def _run(args: argparse.Namespace) -> int:
             project=args.project,
             overrides=overrides,
         )
-        fmt = "json" if args.json else args.format
+        fmt = _output_format(args)
         if fmt == "json":
             out = JsonViewRenderer().render("sessions", report)
         else:
@@ -534,13 +585,14 @@ def _run(args: argparse.Namespace) -> int:
             )
         sessions = analyze_sessions(config, project=args.project)
         payload["sessions"] = sessions
-        if args.format == "json":
+        fmt = _output_format(args)
+        if fmt == "json":
             out = JsonViewRenderer().render("render", payload)
-        elif args.format == "markdown":
+        elif fmt == "markdown":
             out = AgentMarkdownRenderer().render("brief", payload["summary"])
         else:
             out = MermaidReportRenderer().render("render", payload)
-        if sessions["sessions_scanned"] and args.format != "json":
+        if sessions["sessions_scanned"] and fmt != "json":
             out = out.rstrip("\n") + "\n" + "\n".join(render_sessions_section(sessions)) + "\n"
         _write_or_print(out, args.out)
         return 0
@@ -555,9 +607,13 @@ def _run(args: argparse.Namespace) -> int:
             dest = Path(args.out).expanduser()
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n", encoding="utf-8")
-            print(str(dest))
+            written = str(dest)
         else:
-            print(store.write_latest(payload))
+            written = store.write_latest(payload)
+        if _output_format(args) == "json":
+            sys.stdout.write(JsonViewRenderer().render("export", {"path": written, "payload": payload}))
+        else:
+            print(written)
         return 0
 
     raise CliError(f"unknown command: {args.command}", valid_options=COMMANDS)

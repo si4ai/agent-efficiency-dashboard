@@ -71,9 +71,9 @@ def test_nit3_bad_since_on_priors_review_points_to_its_help(tmp_path: Path, caps
 def test_nit4_bad_format_lists_format_choices(tmp_path: Path, capsys) -> None:
     data = str(tmp_path / "data")
     for cmd, choices in (
-        ("sessions", ["markdown", "mermaid", "markdown-mermaid", "json"]),
-        ("priors-review", ["markdown", "mermaid", "markdown-mermaid", "json"]),
-        ("render", ["mermaid", "markdown-mermaid", "markdown", "json"]),
+        ("sessions", ["markdown", "md", "mermaid", "markdown-mermaid", "json"]),
+        ("priors-review", ["markdown", "md", "mermaid", "markdown-mermaid", "json"]),
+        ("render", ["mermaid", "markdown-mermaid", "markdown", "md", "json"]),
     ):
         assert main([cmd, "--data-dir", data, "--format", "bogus"]) == 2
         err = json.loads(capsys.readouterr().err)
