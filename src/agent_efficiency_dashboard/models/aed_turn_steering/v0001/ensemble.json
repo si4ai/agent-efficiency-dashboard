@@ -1,0 +1,120 @@
+{
+  "allow_judge": false,
+  "artifact_note": "each member was trained by hc train into an isolated directory, which marks that local v0001 promoted and points current at it. These are shadow candidates, not baseline promotions. The baseline artifact directory was not modified.",
+  "classifier": "aed_turn_steering",
+  "cycle": "cycle_3_ensemble",
+  "ensemble": {
+    "members": {
+      "bge_base": "members/bge_base/ - BAAI/bge-base-en-v1.5 + linear_logistic lr=0.05 epochs=200 l2=0.0005",
+      "hash_champ": "members/hash_champ/ - hash_projection dims=512 + linear_logistic lr=0.05 epochs=200 l2=0.0005"
+    },
+    "score": "P(correction)",
+    "weights": {
+      "bge_base": 0.5,
+      "hash_champ": 0.5
+    }
+  },
+  "files": {
+    "members/bge_base/head.json": "24f566f34d1cf5d6c8117fad78bfff08684cc04d2801431046a1230c727e087e",
+    "members/bge_base/manifest.json": "cc6b610580c9c8df28a8d0c4adf43e333fbfda117c8eec5f7c18a21b86cd0235",
+    "members/bge_base/profiles.json": "462ac6d155377f8d5a1509c0d52bec9c9477dddf0267539c942d014ebf6bf36f",
+    "members/hash_champ/head.json": "366053526a5a27c7bbd1432ce6a0d01eff0e57b2ab0e26d26cb28f41520afbb7",
+    "members/hash_champ/manifest.json": "6de786494db356ad179562af0839ee4bc72c0afd376dbaeb894450f8cba7e13a",
+    "members/hash_champ/profiles.json": "462ac6d155377f8d5a1509c0d52bec9c9477dddf0267539c942d014ebf6bf36f"
+  },
+  "hc": "0.2.1",
+  "heldout_argmax": {
+    "macro_f1": 0.6916,
+    "micro_f1": 0.8477,
+    "micro_precision": 0.8477,
+    "micro_recall": 0.8477,
+    "n": 499,
+    "per_label": {
+      "correction": {
+        "f1": 0.4722,
+        "precision": 0.3301,
+        "recall": 0.8293,
+        "support": 41
+      },
+      "new_ask": {
+        "f1": 0.911,
+        "precision": 0.9823,
+        "recall": 0.8493,
+        "support": 458
+      }
+    }
+  },
+  "heldout_at_locked_threshold": {
+    "candidate_precision": 0.1306,
+    "candidate_recall": 1.0,
+    "candidates": 41,
+    "caught": 41,
+    "flag_rate": 0.6293,
+    "flagged": 314,
+    "n": 499,
+    "thr": 0.25495
+  },
+  "heldout_auc": 0.9159,
+  "heldout_cycle1_rule_0_44": {
+    "candidate_precision": 0.2535,
+    "candidate_recall": 0.878,
+    "candidates": 41,
+    "caught": 36,
+    "flag_rate": 0.2846,
+    "gray_zone_rate": 0.0341
+  },
+  "promoted": false,
+  "recall_filter_backup": {
+    "artifact": "recall_filter_hash_base_cycle1_recipe",
+    "heldout": {
+      "candidate_precision": 0.1188,
+      "candidate_recall": 1.0,
+      "candidates": 41,
+      "caught": 41,
+      "flag_rate": 0.6914,
+      "gray_zone_rate": 0.1242
+    },
+    "note": "cycle 1 recipe refit on cycle 2 train. kept as recall-filter control.",
+    "rule": "P(correction) >= 0.44"
+  },
+  "reload_max_abs_score_diff": {
+    "bge_base": 0.0,
+    "bge_base_vs_wave2": 0.0,
+    "hash_champ": 0.0,
+    "hash_champ_vs_wave2": 0.0
+  },
+  "role": "shadow_candidate",
+  "schema": "aed-shadow-candidate/1",
+  "seed": 22,
+  "seed_note": "hc train has no seed flag; refit matched wave2 prediction scores exactly (max abs diff 0). PYTHONHASHSEED=22 was set.",
+  "shadow_all": {
+    "argmax_correction": 253,
+    "argmax_correction_rate": 0.1841,
+    "flag_rate_at_locked_threshold": 0.559,
+    "flagged_at_locked_threshold": 768,
+    "n": 1374
+  },
+  "split_sha256": {
+    "block_train": "991694fd08ccbbe1f089a40a794869288563929d73cded9be305042001f9d812",
+    "block_val": "1d1c78ceb79a19a22c7d36eaeb9aa1a37c6b1cafc5757840ace2572955591bd2",
+    "heldout": "104a505ca503a042aa2f5c804471a09d1afa13b155977a412eee30da36228627",
+    "train": "16bf6ea255ac794b1cfa5e1dc35b5597df6a7a3278847cec6c388fe37dcd2b09"
+  },
+  "threshold": {
+    "block_val": {
+      "candidate_precision": 0.1441,
+      "candidate_recall": 1.0,
+      "candidates": 16,
+      "caught": 16,
+      "flag_rate": 0.5441,
+      "flagged": 111,
+      "n": 204,
+      "thr": 0.25495
+    },
+    "locked": 0.25495,
+    "locked_before_heldout": true,
+    "rule": "flag correction if ensemble P(correction) >= locked threshold",
+    "source": "lowest ensemble P(correction) among corrections on tune/block/val.jsonl, members retrained only on tune/block/train.jsonl"
+  },
+  "written_at_pt": "2026-12-26 13:03 PT"
+}

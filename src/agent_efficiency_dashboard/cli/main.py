@@ -15,6 +15,12 @@ from agent_efficiency_dashboard.analysis.drags import TopDragsAnalyzer
 from agent_efficiency_dashboard.analysis.entities import EntityReportBuilder
 from agent_efficiency_dashboard.analysis.priors_review import PriorsReviewAnalyzer, evaluate_retirement
 from agent_efficiency_dashboard.analysis.session_diagnostics import analyze_sessions
+from agent_efficiency_dashboard.analysis.shadow_classifiers import (
+    collect_session_turns,
+    default_shadow_path,
+    priors_shadow_items,
+    run_shadow,
+)
 from agent_efficiency_dashboard.cli.usage import (
     COMMANDS,
     DESCRIPTIONS,
@@ -227,6 +233,22 @@ def build_parser() -> SelfDescribingParser:
     p_priors.add_argument("--persist", action="store_true", help="Save finding IDs to priors-state.json for new/persisting/fixed tracking.")
     _add_output_format_flags(p_priors, default="markdown", choices=REPORT_FORMATS)
     p_priors.add_argument("--out", default=None, help="Write rendered output to a file path.")
+    p_priors.add_argument(
+        "--classifier-mode",
+        default="off",
+        choices=("off", "shadow"),
+        help=(
+            "starter classifier rollout mode (default: off). shadow logs aed_priors_triage "
+            "predictions without changing findings. Rollout order is shadow -> active -> default; "
+            "only off and shadow are available. The classifier is a recall-biased pre-filter: "
+            "prefer false positives over missed anti-rules or replaceable prose."
+        ),
+    )
+    p_priors.add_argument(
+        "--shadow-log",
+        default=None,
+        help="JSONL path for --classifier-mode shadow (default: <data-dir>/shadow/aed_priors_triage.jsonl).",
+    )
 
     p_ren = add_cmd("render")
     _add_output_format_flags(p_ren, default="mermaid", choices=RENDER_FORMATS)
@@ -244,6 +266,22 @@ def build_parser() -> SelfDescribingParser:
     p_ses.add_argument("--compaction-spike-ratio", type=float, default=None, help="input-token ratio after vs before compaction that counts as a spike (default 1.5).")
     _add_output_format_flags(p_ses, default="markdown", choices=REPORT_FORMATS, lower=True)
     p_ses.add_argument("--out", default=None, help="write rendered output to a file path.")
+    p_ses.add_argument(
+        "--classifier-mode",
+        default="off",
+        choices=("off", "shadow"),
+        help=(
+            "starter classifier rollout mode (default: off). shadow logs aed_turn_steering "
+            "predictions without changing session diagnostics. Rollout order is shadow -> active -> default; "
+            "only off and shadow are available. The classifier is a recall-biased correction filter: "
+            "prefer false positives over missed corrections."
+        ),
+    )
+    p_ses.add_argument(
+        "--shadow-log",
+        default=None,
+        help="JSONL path for --classifier-mode shadow (default: <data-dir>/shadow/aed_turn_steering.jsonl).",
+    )
 
     p_exp = add_cmd("export")
     p_exp.add_argument("--out", default=None, help="Output path for latest.json (default: <data-dir>/latest.json).")
@@ -449,6 +487,8 @@ def _run(args: argparse.Namespace) -> int:
 
     if args.command == "priors-review":
         since_dt = parse_time(args.since) if args.since else None
+        statements: list[dict[str, Any]] = []
+        shadow_on = getattr(args, "classifier_mode", "off") == "shadow"
         report = PriorsReviewAnalyzer(config).analyze(
             history,
             agent_filter=args.agent,
@@ -456,6 +496,7 @@ def _run(args: argparse.Namespace) -> int:
             extra_skills=tuple(args.skills_dir),
             extra_priors=tuple(args.priors_path),
             persist_state=args.persist,
+            statement_sink=statements if shadow_on else None,
         )
         fmt = _output_format(args)
         if fmt == "json":
@@ -465,6 +506,15 @@ def _run(args: argparse.Namespace) -> int:
         else:
             out = AgentMarkdownRenderer().render("priors-review", report)
         _write_or_print(out, args.out)
+        if shadow_on:
+            log_path = Path(args.shadow_log).expanduser() if args.shadow_log else default_shadow_path(data_dir, "aed_priors_triage")
+            hint = run_shadow(
+                classifier="aed_priors_triage",
+                items=priors_shadow_items(statements, report.get("findings", [])),
+                log_path=log_path,
+            )
+            if hint:
+                sys.stderr.write(hint + "\n")
         semantic = report.get("semantic_review", {})
         if semantic.get("status") == "error":
             sys.stderr.write(
@@ -504,6 +554,19 @@ def _run(args: argparse.Namespace) -> int:
         else:
             out = render_sessions_markdown(report, mermaid=fmt in ("mermaid", "markdown-mermaid"))
         _write_or_print(out, args.out)
+        if getattr(args, "classifier_mode", "off") == "shadow":
+            log_path = Path(args.shadow_log).expanduser() if args.shadow_log else default_shadow_path(data_dir, "aed_turn_steering")
+            hint = run_shadow(
+                classifier="aed_turn_steering",
+                items=collect_session_turns(
+                    config,
+                    paths=list(args.transcript) or None,
+                    project=args.project,
+                ),
+                log_path=log_path,
+            )
+            if hint:
+                sys.stderr.write(hint + "\n")
         return 0
 
     if args.command == "render":
