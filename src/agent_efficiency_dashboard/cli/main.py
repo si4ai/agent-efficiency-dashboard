@@ -76,11 +76,20 @@ class SelfDescribingParser(argparse.ArgumentParser):
         valid = list(COMMANDS) if not self.command_name else self._option_strings()
         suggestion = ""
         bad_tokens: list[str] = []
+        choice_values: list[str] | None = None
         if "invalid choice:" in message:
             after = message.split("invalid choice:", 1)[1].strip()
             tok = after.split()[0].strip("'\",()")
             if tok:
                 bad_tokens.append(tok)
+            if message.startswith("argument "):
+                dest = message[len("argument "):].split(":", 1)[0].strip()
+                for action in self._actions:
+                    if dest in action.option_strings and action.choices:
+                        choice_values = [str(c) for c in action.choices]
+                        break
+            if choice_values is not None:
+                valid = choice_values
         if "unrecognized arguments:" in message:
             after = message.split("unrecognized arguments:", 1)[1].strip()
             bad_tokens.extend(t.strip("'\",") for t in after.split())
@@ -89,11 +98,12 @@ class SelfDescribingParser(argparse.ArgumentParser):
             if cand and cand != tok:
                 suggestion = cand
                 break
-        example = (
-            EXAMPLES.get(self.command_name, "aed --help").splitlines()[1].strip()
-            if self.command_name in EXAMPLES
-            else "aed brief --help"
-        )
+        if self.command_name in EXAMPLES:
+            example = EXAMPLES[self.command_name].splitlines()[1].strip()
+        elif suggestion in COMMANDS:
+            example = f"aed {suggestion} --help"
+        else:
+            example = "aed brief --help"
         raise CliError(
             message,
             valid_options=valid,
@@ -492,8 +502,10 @@ def _run(args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
+    command = ""
     try:
         args = parser.parse_args(argv)
+        command = args.command or ""
         return _run(args)
     except CliError as exc:
         sys.stderr.write(
@@ -509,7 +521,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (ConfigError, CollectorError, TimeParseError) as exc:
         valid = getattr(exc, "valid_options", ())
         suggestion = getattr(exc, "suggestion", "")
-        example = getattr(exc, "next_command", "") or "aed --help"
+        fallback = f"aed {command} --help" if command in COMMANDS else "aed --help"
+        example = getattr(exc, "next_command", "") or fallback
         sys.stderr.write(
             format_cli_error_json(
                 error=str(exc),

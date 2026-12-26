@@ -254,6 +254,7 @@ def normalize_records(recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _load_transcript_file(path: Path) -> list[tuple[str, list[dict[str, Any]], datetime | None, str]]:
+    default_sid = path.stem or "main"
     text = path.read_text(encoding="utf-8", errors="replace").strip()
     if not text:
         return []
@@ -268,18 +269,18 @@ def _load_transcript_file(path: Path) -> list[tuple[str, list[dict[str, Any]], d
             obj = json.loads(s)
             if isinstance(obj, dict):
                 recs.append(obj)
-        return [("main", recs, None, "")]
+        return [(default_sid, recs, None, "")]
 
     if isinstance(raw, list):
-        return [("main", [r for r in raw if isinstance(r, dict)], None, "")]
+        return [(default_sid, [r for r in raw if isinstance(r, dict)], None, "")]
     if isinstance(raw, dict):
         for container in ("recs", "messages", "events", "records"):
             if isinstance(raw.get(container), list):
                 run_at = parse_time(raw["at"]) if raw.get("at") else None
-                return [(str(raw.get("id", "main")), raw[container], run_at, str(raw.get("excerpt", "")))]
+                return [(str(raw.get("id", default_sid)), raw[container], run_at, str(raw.get("excerpt", "")))]
         if "recs" in raw and isinstance(raw["recs"], list):
             run_at = parse_time(raw["at"]) if raw.get("at") else None
-            return [(str(raw.get("id", "main")), raw["recs"], run_at, str(raw.get("excerpt", "")))]
+            return [(str(raw.get("id", default_sid)), raw["recs"], run_at, str(raw.get("excerpt", "")))]
         sessions = []
         for sid, val in raw.items():
             if isinstance(val, list):
