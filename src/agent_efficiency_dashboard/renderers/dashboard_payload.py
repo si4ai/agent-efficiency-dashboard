@@ -11,6 +11,7 @@ from agent_efficiency_dashboard.analysis.priors_review import PriorsReviewAnalyz
 from agent_efficiency_dashboard.clock import now_utc, parse_duration
 from agent_efficiency_dashboard.config import Config
 from agent_efficiency_dashboard.domain.models import ExperimentMarker, MetricPoint
+from agent_efficiency_dashboard.analysis.session_diagnostics import analyze_sessions
 from agent_efficiency_dashboard.pipeline import build_summary, current_points
 
 
@@ -61,4 +62,5 @@ class DashboardPayloadRenderer:
             "entities": entities,
             "priors_review": priors,
             "diffs": diffs,
+            "sessions": analyze_sessions(self.config),
         }

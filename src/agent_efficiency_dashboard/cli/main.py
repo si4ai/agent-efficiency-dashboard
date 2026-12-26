@@ -14,6 +14,7 @@ from agent_efficiency_dashboard.analysis.diff import BeforeAfterDiffAnalyzer
 from agent_efficiency_dashboard.analysis.drags import TopDragsAnalyzer
 from agent_efficiency_dashboard.analysis.entities import EntityReportBuilder
 from agent_efficiency_dashboard.analysis.priors_review import PriorsReviewAnalyzer, evaluate_retirement
+from agent_efficiency_dashboard.analysis.session_diagnostics import analyze_sessions
 from agent_efficiency_dashboard.cli.usage import (
     COMMANDS,
     DESCRIPTIONS,
@@ -38,6 +39,7 @@ from agent_efficiency_dashboard.renderers.dashboard_payload import DashboardPayl
 from agent_efficiency_dashboard.renderers.json_view import JsonViewRenderer
 from agent_efficiency_dashboard.renderers.markdown import AgentMarkdownRenderer
 from agent_efficiency_dashboard.renderers.mermaid_report import MermaidReportRenderer
+from agent_efficiency_dashboard.renderers.session_report import render_sessions_markdown, render_sessions_section
 from agent_efficiency_dashboard.storage.jsonl_store import JsonlMetricStore
 
 
@@ -186,6 +188,19 @@ def build_parser() -> SelfDescribingParser:
     p_ren.add_argument("--project", default=None, help="Filter to one project or agent.")
     p_ren.add_argument("--out", default=None, help="Write report to a file path instead of stdout.")
 
+    p_ses = add_cmd("sessions")
+    p_ses.add_argument("--transcript", action="append", default=[], help="transcript file, directory or glob (repeatable; default: configured transcripts collectors).")
+    p_ses.add_argument("--project", default=None, help="filter to one project or agent.")
+    p_ses.add_argument("--idle-minutes", type=float, default=None, help="idle gap in minutes that can expire a prompt cache (default 5; gap must be longer).")
+    p_ses.add_argument("--min-cache-write-tokens", type=float, default=None, help="minimum cache_write tokens on the post-idle turn to flag a rewrite (default 1).")
+    p_ses.add_argument("--idle-max-cache-hit-ratio", type=float, default=None, help="maximum cache-hit ratio on the post-idle turn to call it a cold rewrite (default 0.5).")
+    p_ses.add_argument("--livelock-repeats", type=int, default=None, help="consecutive failures of the same tool that count as a livelock (default 3, minimum 2).")
+    p_ses.add_argument("--compaction-cache-hit-drop", type=float, default=None, help="cache-hit ratio drop after compaction that counts as a cliff (default 0.30).")
+    p_ses.add_argument("--compaction-spike-ratio", type=float, default=None, help="input-token ratio after vs before compaction that counts as a spike (default 1.5).")
+    p_ses.add_argument("--format", default="markdown", choices=("markdown", "mermaid", "markdown-mermaid", "json"), help="output format (default: markdown).")
+    p_ses.add_argument("--out", default=None, help="write rendered output to a file path.")
+    p_ses.add_argument("--json", action="store_true", help="shorthand for --format json.")
+
     p_exp = add_cmd("export")
     p_exp.add_argument("--out", default=None, help="Output path for latest.json (default: <data-dir>/latest.json).")
 
@@ -254,7 +269,7 @@ def _run(args: argparse.Namespace) -> int:
         _write_or_print(out, args.out)
         return 0
 
-    allow_missing = args.command in ("brief", "drags", "diff", "entities", "priors-review", "render", "export", "mark")
+    allow_missing = args.command in ("brief", "drags", "diff", "entities", "priors-review", "render", "export", "mark", "sessions")
     config = load_config(config_path, data_dir, known_types=registry.types(), allow_missing=allow_missing)
 
     if args.command == "refresh":
@@ -295,8 +310,15 @@ def _run(args: argparse.Namespace) -> int:
             state_last_refresh=state.last_refresh,
             project=args.project,
         )
-        renderer = JsonViewRenderer() if args.json else AgentMarkdownRenderer()
-        sys.stdout.write(renderer.render("brief", summary))
+        sessions = analyze_sessions(config, project=args.project)
+        summary["sessions"] = sessions
+        if args.json:
+            sys.stdout.write(JsonViewRenderer().render("brief", summary))
+        else:
+            text = AgentMarkdownRenderer().render("brief", summary)
+            if sessions["sessions_scanned"]:
+                text = text.rstrip("\n") + "\n" + "\n".join(render_sessions_section(sessions)) + "\n"
+            sys.stdout.write(text)
         return 0
 
     if args.command == "drags":
@@ -400,6 +422,29 @@ def _run(args: argparse.Namespace) -> int:
             return 1
         return 0
 
+    if args.command == "sessions":
+        overrides = {
+            "idle_minutes": args.idle_minutes,
+            "min_cache_write_tokens": args.min_cache_write_tokens,
+            "idle_max_cache_hit_ratio": args.idle_max_cache_hit_ratio,
+            "livelock_repeats": args.livelock_repeats,
+            "compaction_cache_hit_drop": args.compaction_cache_hit_drop,
+            "compaction_spike_ratio": args.compaction_spike_ratio,
+        }
+        report = analyze_sessions(
+            config,
+            paths=list(args.transcript) or None,
+            project=args.project,
+            overrides=overrides,
+        )
+        fmt = "json" if args.json else args.format
+        if fmt == "json":
+            out = JsonViewRenderer().render("sessions", report)
+        else:
+            out = render_sessions_markdown(report, mermaid=fmt in ("mermaid", "markdown-mermaid"))
+        _write_or_print(out, args.out)
+        return 0
+
     if args.command == "render":
         payload = DashboardPayloadRenderer(config).build(
             history,
@@ -414,12 +459,16 @@ def _run(args: argparse.Namespace) -> int:
                 state_last_refresh=state.last_refresh,
                 project=args.project,
             )
+        sessions = analyze_sessions(config, project=args.project)
+        payload["sessions"] = sessions
         if args.format == "json":
             out = JsonViewRenderer().render("render", payload)
         elif args.format == "markdown":
             out = AgentMarkdownRenderer().render("brief", payload["summary"])
         else:
             out = MermaidReportRenderer().render("render", payload)
+        if sessions["sessions_scanned"] and args.format != "json":
+            out = out.rstrip("\n") + "\n" + "\n".join(render_sessions_section(sessions)) + "\n"
         _write_or_print(out, args.out)
         return 0
 

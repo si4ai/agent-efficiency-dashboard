@@ -244,6 +244,25 @@ Precedence: CLI flags > environment (`$AED_CONFIG`, `$AED_DATA_DIR`) > `aed.toml
 - **JSON** (`--json` or `--format json`): deterministic structured output for slicing and automation.
 - **dashboard payload** (`aed export`): writes `latest.json` for interactive pages or web UIs.
 
+## session diagnostics
+
+`aed sessions` reads transcript files (from `--transcript PATH`, repeatable, or from configured `transcripts` collectors) and reports three deterministic diagnostics. The same block is attached to `aed brief --json`, `aed render`, and the `aed export` payload when transcript collectors are configured.
+
+- **input token split:** each model turn's usage is split into `uncached`, `cache_write`, and `cache_read` input tokens. Field names from common export shapes are recognized (`input_tokens` with cache creation/read fields, `prompt_tokens` with `prompt_tokens_details.cached_tokens`, or explicit `uncached_input_tokens`). Weighted cost multiplies each class by a relative weight (defaults: uncached 1.0, cache_write 1.25, cache_read 0.1). Weights are relative input-token cost units, not currency.
+- **cache idle rewrite:** a model turn that follows an idle gap longer than `idle_minutes` (default 5, matching the common prompt-cache idle expiry window), writes at least `min_cache_write_tokens` (default 1), and has a cache-hit ratio at or below `idle_max_cache_hit_ratio` (default 0.5).
+- **compaction cliff:** a compaction or summary event after which the next model turn loses at least `compaction_cache_hit_drop` (default 0.30) of cache-hit ratio, or whose input tokens reach `compaction_spike_ratio` (default 1.5) times the turn before compaction.
+- **tool-error livelock:** the same tool failing on at least `livelock_repeats` consecutive results (default 3, minimum 2). A success from the same tool ends the streak.
+
+Precision vs recall: these are discovery diagnostics, so the defaults are recall-biased. A false positive costs one review line; a false negative hides silent token burn. Override thresholds in the `[sessions]` table of `aed.toml` or with `--idle-minutes`, `--min-cache-write-tokens`, `--idle-max-cache-hit-ratio`, `--compaction-cache-hit-drop`, `--compaction-spike-ratio`, and `--livelock-repeats`.
+
+When transcripts carry no usage fields, the token split is reported as unavailable and idle gaps are counted under `idle_gaps_without_usage`; they are never flagged as cache rewrites, because a rewrite cannot be confirmed without cache token counts.
+
+```bash
+aed sessions
+aed sessions --transcript ./transcripts/*.json --format mermaid
+aed sessions --idle-minutes 10 --livelock-repeats 4 --json
+```
+
 ## built-in collectors
 
 | type | source |

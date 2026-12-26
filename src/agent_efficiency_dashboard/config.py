@@ -19,7 +19,7 @@ from agent_efficiency_dashboard.domain.models import DIRECTIONS
 DEFAULT_DATA_DIR = ".aed-data"
 BUILTIN_TYPES = ("jsonl", "csv", "command", "transcripts", "command_logs")
 
-TOP_KEYS = {"data_dir", "defaults", "metrics", "collectors", "entities", "overall", "priors"}
+TOP_KEYS = {"data_dir", "defaults", "metrics", "collectors", "entities", "overall", "priors", "sessions"}
 DEFAULTS_KEYS = {"regression_threshold_pct", "diff_window", "min_samples", "drag_limit"}
 METRIC_KEYS = {"direction", "unit", "regression_threshold_pct", "drag", "description"}
 COLLECTOR_KEYS = {
@@ -89,6 +89,98 @@ SEMANTIC_REVIEW_CHECKS = (
     "ladder_classification",
 )
 PRIORS_AGENT_KEYS = {"id", "label", "project", "personas", "memories", "skills", "routines"}
+
+
+
+SESSION_KEYS = {
+    "idle_minutes",
+    "min_cache_write_tokens",
+    "idle_max_cache_hit_ratio",
+    "livelock_repeats",
+    "compaction_cache_hit_drop",
+    "compaction_spike_ratio",
+    "weight_uncached",
+    "weight_cache_write",
+    "weight_cache_read",
+}
+
+
+@dataclass(frozen=True)
+class SessionConfig:
+    """[sessions]: thresholds for session diagnostics.
+
+    Defaults are recall-biased discovery settings: idle_minutes 5 matches the
+    common prompt-cache idle expiry window; livelock_repeats 3 matches the
+    recurring-error threshold used by priors review. Weights are relative
+    input-token cost units, not currency, and can be overridden per deployment.
+    """
+
+    idle_minutes: float = 5.0
+    min_cache_write_tokens: float = 1.0
+    idle_max_cache_hit_ratio: float = 0.5
+    livelock_repeats: int = 3
+    compaction_cache_hit_drop: float = 0.30
+    compaction_spike_ratio: float = 1.5
+    weight_uncached: float = 1.0
+    weight_cache_write: float = 1.25
+    weight_cache_read: float = 0.1
+
+    def with_overrides(self, overrides: dict[str, Any]) -> "SessionConfig":
+        data: dict[str, Any] = dict(self.to_dict())
+        for key, value in overrides.items():
+            if value is None:
+                continue
+            if key not in SESSION_KEYS:
+                raise ConfigError(
+                    f"unknown sessions override '{key}'",
+                    valid_options=tuple(sorted(SESSION_KEYS)),
+                )
+            data[key] = value
+        return _session_from_dict(data, "sessions override")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "idle_minutes": self.idle_minutes,
+            "min_cache_write_tokens": self.min_cache_write_tokens,
+            "idle_max_cache_hit_ratio": self.idle_max_cache_hit_ratio,
+            "livelock_repeats": self.livelock_repeats,
+            "compaction_cache_hit_drop": self.compaction_cache_hit_drop,
+            "compaction_spike_ratio": self.compaction_spike_ratio,
+            "weight_uncached": self.weight_uncached,
+            "weight_cache_write": self.weight_cache_write,
+            "weight_cache_read": self.weight_cache_read,
+        }
+
+
+def _session_from_dict(raw: dict[str, Any], where: str) -> SessionConfig:
+    vals: dict[str, Any] = {}
+    for key in sorted(SESSION_KEYS):
+        if key not in raw:
+            continue
+        val = raw[key]
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            raise ConfigError(f"{where}.{key} must be a number")
+        if val < 0:
+            raise ConfigError(f"{where}.{key} must be >= 0")
+        vals[key] = val
+    if "livelock_repeats" in vals:
+        if int(vals["livelock_repeats"]) < 2 or float(vals["livelock_repeats"]) != int(vals["livelock_repeats"]):
+            raise ConfigError(f"{where}.livelock_repeats must be an integer >= 2")
+        vals["livelock_repeats"] = int(vals["livelock_repeats"])
+    for key in ("idle_max_cache_hit_ratio", "compaction_cache_hit_drop"):
+        if key in vals and vals[key] > 1:
+            raise ConfigError(f"{where}.{key} must be between 0 and 1")
+    return SessionConfig(**vals)
+
+
+def _parse_sessions(raw: Any) -> SessionConfig:
+    if raw is None:
+        return SessionConfig()
+    if not isinstance(raw, dict):
+        raise ConfigError("'sessions' must be a table")
+    _check_keys(raw, SESSION_KEYS, "sessions")
+    return _session_from_dict(raw, "sessions")
+
 
 
 class ConfigError(Exception):
@@ -271,6 +363,7 @@ class Config:
     entities: tuple[EntityDef, ...] = ()
     overall: tuple[OverallDef, ...] = ()
     priors: PriorsConfig = field(default_factory=PriorsConfig)
+    sessions: SessionConfig = field(default_factory=SessionConfig)
 
     def metric_def(self, name: str) -> MetricDef:
         return self.metrics.get(name, MetricDef(name=name))
@@ -295,6 +388,7 @@ class Config:
             if ag.project:
                 found.add(ag.project)
         return sorted(found)
+
 
 
 STARTER_CONFIG = """# agent-efficiency-dashboard (aed) configuration.
@@ -815,4 +909,5 @@ def load_config(
         entities=_parse_entities(raw.get("entities")),
         overall=_parse_overall(raw.get("overall")),
         priors=_parse_priors(raw.get("priors")),
+        sessions=_parse_sessions(raw.get("sessions")),
     )
