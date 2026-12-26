@@ -32,5 +32,8 @@ command_logs = "agent_efficiency_dashboard.collectors.command_logs:CommandLogsCo
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+agent_efficiency_dashboard = ["models/**/*.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

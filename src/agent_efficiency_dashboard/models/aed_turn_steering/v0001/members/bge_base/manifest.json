@@ -1,0 +1,22 @@
+{
+  "classifier": "aed_turn_steering",
+  "encoder_id": "bge-base-en-v1.5",
+  "encoder_revision": "main",
+  "files": {
+    "head.json": "24f566f34d1cf5d6c8117fad78bfff08684cc04d2801431046a1230c727e087e",
+    "profiles.json": "462ac6d155377f8d5a1509c0d52bec9c9477dddf0267539c942d014ebf6bf36f"
+  },
+  "head_type": "linear_logistic",
+  "labels": [
+    "new_ask",
+    "correction"
+  ],
+  "manifest_sha256": "9ad58b5a5874f2a7c2f1bd2805852a48014acf5e2e48d3a820e197d1574c3ced",
+  "profiles": [
+    "balanced",
+    "recall"
+  ],
+  "status": "promoted",
+  "train_items": 866,
+  "version": "v0001"
+}

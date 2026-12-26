@@ -1,0 +1,23 @@
+{
+  "classifier": "aed_priors_triage",
+  "encoder_id": "bge-small-en-v1.5",
+  "encoder_revision": "main",
+  "files": {
+    "head.json": "1a8075d2f967a989c850b4b5bb883d126aac5fbe951dc279c02fb87a89a72561",
+    "profiles.json": "1958c31943235a5c1ed67da6362000840beed3dd347b7c26aa3b4007bd195e55"
+  },
+  "head_type": "linear_logistic",
+  "labels": [
+    "keep",
+    "anti_rule",
+    "check_replaceable"
+  ],
+  "manifest_sha256": "2e2445358c3ac14bd528328b868bd104808ba8720c088c4cbcc2385ceecb59b6",
+  "profiles": [
+    "balanced",
+    "recall"
+  ],
+  "status": "promoted",
+  "train_items": 208,
+  "version": "v0001"
+}

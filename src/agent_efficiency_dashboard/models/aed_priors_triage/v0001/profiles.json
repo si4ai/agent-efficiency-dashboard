@@ -1,0 +1,39 @@
+{
+  "balanced": {
+    "class_bands": {},
+    "default_band": {
+      "high": 0.65,
+      "low": 0.4,
+      "source": "config"
+    },
+    "gray_fallback": "undecided",
+    "name": "balanced",
+    "preferred_error": "equal",
+    "preset": "balanced",
+    "rationale": "reference operating point; false positives and false negatives weighted equally."
+  },
+  "recall": {
+    "class_bands": {
+      "anti_rule": {
+        "high": 0.4,
+        "low": 0.15,
+        "source": "config_class"
+      },
+      "check_replaceable": {
+        "high": 0.4,
+        "low": 0.15,
+        "source": "config_class"
+      }
+    },
+    "default_band": {
+      "high": 0.5,
+      "low": 0.25,
+      "source": "config"
+    },
+    "gray_fallback": "accept",
+    "name": "recall",
+    "preferred_error": "false_positive",
+    "preset": "recall",
+    "rationale": "pre-LLM filter: prefer extra candidates and gray-zone escalations over missed aed_priors_triage candidates."
+  }
+}
