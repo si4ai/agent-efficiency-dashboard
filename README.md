@@ -16,6 +16,8 @@ out, prose rules can be replaced through the replacement ladder, and
 anti-rules can be surfaced. Each of these improves both agent token
 efficiency and outcome effectiveness, for cold and long-running agents alike.
 
+Bugs and requests: https://github.com/si4ai/agent-efficiency-dashboard/issues
+
 ## the problem
 
 Agent context is finite and noisy. Written rules in personas, memories, and
