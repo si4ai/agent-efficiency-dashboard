@@ -292,6 +292,10 @@ def load_traces(
         for col in config.collectors:
             if col.type == "transcripts" and col.path:
                 sources.append((col.path, col.project, dict(col.project_map)))
+    if not sources:
+        warnings.append(
+            "no transcripts found; pass --transcript PATH or configure a transcripts collector"
+        )
     traces: list[SessionTrace] = []
     for raw_path, default_project, project_map in sources:
         files = _expand(raw_path)
