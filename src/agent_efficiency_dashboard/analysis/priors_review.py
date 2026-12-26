@@ -551,6 +551,7 @@ class PriorsReviewAnalyzer:
         help_texts: dict[str, str] | None = None,
         persist_state: bool = False,
         now: datetime | None = None,
+        statement_sink: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         ts_now = now or now_utc()
         points = current_points(history)
@@ -1066,6 +1067,9 @@ class PriorsReviewAnalyzer:
 
         for f in findings:
             f["source"] = "deterministic"
+
+        if statement_sink is not None:
+            statement_sink.extend(statements)
 
         semantic_review = self._run_semantic_review(
             window_label=window_label,

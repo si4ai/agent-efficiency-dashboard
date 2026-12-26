@@ -1,0 +1,22 @@
+{
+  "classifier": "aed_turn_steering",
+  "encoder_id": "hash-proj-v1",
+  "encoder_revision": "1",
+  "files": {
+    "head.json": "366053526a5a27c7bbd1432ce6a0d01eff0e57b2ab0e26d26cb28f41520afbb7",
+    "profiles.json": "462ac6d155377f8d5a1509c0d52bec9c9477dddf0267539c942d014ebf6bf36f"
+  },
+  "head_type": "linear_logistic",
+  "labels": [
+    "new_ask",
+    "correction"
+  ],
+  "manifest_sha256": "bdd5dd4f2b064ffd38923086a4ba446c4c132e42730a61bdb6422dc5765c735a",
+  "profiles": [
+    "balanced",
+    "recall"
+  ],
+  "status": "promoted",
+  "train_items": 866,
+  "version": "v0001"
+}

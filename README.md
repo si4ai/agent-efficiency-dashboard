@@ -246,6 +246,16 @@ Precedence: CLI flags > environment (`$AED_CONFIG`, `$AED_DATA_DIR`) > `aed.toml
 - **JSON** (`--json` or `--format json`): deterministic structured output for slicing and automation.
 - **dashboard payload** (`aed export`): writes `latest.json` for interactive pages or web UIs.
 
+Every subcommand accepts the same output format flags: `--format md|markdown|json`
+(plus `mermaid` and `markdown-mermaid` on `render`, `sessions`, and
+`priors-review`), with `--md` and `--json` as shorthands. `md` is an alias for
+`markdown`. When more than one is given, `--json` wins, then `--md`, then
+`--format`. Defaults are unchanged: compact markdown or text everywhere except
+`render`, which still defaults to `mermaid`. `aed init --json` prints `view`,
+`data_dir`, `config_path`, `config_written`, and `message`; `aed export --json`
+still writes the payload file and prints `view`, `path`, and the `payload`
+itself on stdout.
+
 ## session diagnostics
 
 `aed sessions` reads transcript files (from `--transcript PATH`, repeatable, or from configured `transcripts` collectors) and reports three deterministic diagnostics. The same block is attached to `aed brief --json`, `aed render`, and the `aed export` payload when transcript collectors are configured.
@@ -345,3 +355,23 @@ stdout. Each finding needs `check` and `excerpt` or `action`; `path`,
 `adds_prose` are optional and filled with defaults. Invalid JSON, a non-list
 result, a bad field, a nonzero exit, or a timeout is reported as a structured
 error (`code`, `message`, and details such as `exit_code` or `stderr`).
+
+
+## shadow classifier rollout
+
+Bundled starter classifiers live under `src/agent_efficiency_dashboard/models/<classifier>/v0001/`.
+They are shadow candidates, not promoted decision makers.
+
+Rollout order is shadow -> active -> default. This release implements stage 1 only:
+
+- `off` (default): status-quo heuristics decide, and no shadow log is written.
+- `shadow`: status-quo output stays the same, and each scored input appends one JSONL row with `input_hash`, `status_quo_decision`, `classifier_pred`, `confidence`, and `latency_ms`.
+
+```
+aed priors-review --classifier-mode shadow --shadow-log ./shadow/aed_priors_triage.jsonl
+aed sessions --classifier-mode shadow --shadow-log ./shadow/aed_turn_steering.jsonl
+```
+
+`aed_priors_triage` scores prior statements from `aed priors-review`. `aed_turn_steering` scores user turns from the transcripts read by `aed sessions`. Both are recall-biased pre-filters: a missed candidate costs an unreviewed item, and a false positive costs one extra review line. while they stay in shadow, prefer false positives over false negatives.
+
+Scoring the pinned embedding models needs optional `sentence-transformers` (the `hybrid-classifier` sentence-transformers extra). If that dependency is missing, the command prints a hint on stderr and leaves the status-quo output unchanged. `hybrid-classifier` is not a runtime dependency of `aed`.
