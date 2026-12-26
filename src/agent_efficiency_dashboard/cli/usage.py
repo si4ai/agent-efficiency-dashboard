@@ -58,7 +58,8 @@ EXAMPLES = {
     "init": (
         "examples:\n"
         "  aed init\n"
-        "  aed init --data-dir ./aed-data"
+        "  aed init --data-dir ./aed-data\n"
+        "  aed init --json"
     ),
     "refresh": (
         "examples:\n"
@@ -102,12 +103,14 @@ EXAMPLES = {
         "examples:\n"
         "  aed render --format mermaid\n"
         "  aed render --format markdown-mermaid --out EFFICIENCY.md\n"
-        "  aed render --format json"
+        "  aed render --format json\n"
+        "  aed render --json"
     ),
     "export": (
         "examples:\n"
         "  aed export\n"
-        "  aed export --out ./latest.json"
+        "  aed export --out ./latest.json\n"
+        "  aed export --json"
     ),
     "sessions": (
         "examples:\n"

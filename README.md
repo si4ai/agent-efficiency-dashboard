@@ -246,6 +246,16 @@ Precedence: CLI flags > environment (`$AED_CONFIG`, `$AED_DATA_DIR`) > `aed.toml
 - **JSON** (`--json` or `--format json`): deterministic structured output for slicing and automation.
 - **dashboard payload** (`aed export`): writes `latest.json` for interactive pages or web UIs.
 
+Every subcommand accepts the same output format flags: `--format md|markdown|json`
+(plus `mermaid` and `markdown-mermaid` on `render`, `sessions`, and
+`priors-review`), with `--md` and `--json` as shorthands. `md` is an alias for
+`markdown`. When more than one is given, `--json` wins, then `--md`, then
+`--format`. Defaults are unchanged: compact markdown or text everywhere except
+`render`, which still defaults to `mermaid`. `aed init --json` prints `view`,
+`data_dir`, `config_path`, `config_written`, and `message`; `aed export --json`
+still writes the payload file and prints `view`, `path`, and the `payload`
+itself on stdout.
+
 ## session diagnostics
 
 `aed sessions` reads transcript files (from `--transcript PATH`, repeatable, or from configured `transcripts` collectors) and reports three deterministic diagnostics. The same block is attached to `aed brief --json`, `aed render`, and the `aed export` payload when transcript collectors are configured.
