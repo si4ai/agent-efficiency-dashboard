@@ -17,6 +17,7 @@ COMMANDS = (
     "priors-review",
     "render",
     "export",
+    "sessions",
 )
 
 PRECEDENCE_NOTE = (
@@ -43,6 +44,14 @@ DESCRIPTIONS = {
     ),
     "render": "Render full efficiency report as dynamic Markdown+Mermaid, compact Markdown, or JSON.",
     "export": "Write latest.json dashboard payload and print its path.",
+    "sessions": (
+        "session diagnostics over transcript files: split input tokens into uncached, cache_write and "
+        "cache_read with relative cost weights, and flag cache idle rewrites after a pause longer than "
+        "--idle-minutes (default 5), post-compaction cache-hit drops or token spikes, and repeated "
+        "tool-error retry livelocks. Reads --transcript PATH (repeatable) or configured transcripts "
+        "collectors. Thresholds default from [sessions] in aed.toml. Defaults are recall-biased "
+        "discovery settings: a false positive costs one review line, a false negative hides token burn."
+    ),
 }
 
 EXAMPLES = {
@@ -99,6 +108,12 @@ EXAMPLES = {
         "examples:\n"
         "  aed export\n"
         "  aed export --out ./latest.json"
+    ),
+    "sessions": (
+        "examples:\n"
+        "  aed sessions\n"
+        "  aed sessions --transcript ./transcripts/*.json --format mermaid\n"
+        "  aed sessions --idle-minutes 10 --livelock-repeats 4 --json"
     ),
 }
 
