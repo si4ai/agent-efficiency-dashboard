@@ -296,6 +296,41 @@ def test_help_documents_shadow_tradeoff(capsys: pytest.CaptureFixture[str]) -> N
     assert "recall-biased" in sessions_help
 
 
+def test_encoder_loads_local_files_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import types
+
+    calls: list[dict[str, object]] = []
+
+    class FakeModel:
+        def __init__(self, model_name: str, **kwargs: object) -> None:
+            calls.append({"model_name": model_name, **kwargs})
+
+        def encode(self, texts: list[str], normalize_embeddings: bool = False) -> list[list[float]]:
+            return [[1.0, 0.0] for _ in texts]
+
+    fake = types.ModuleType("sentence_transformers")
+    fake.SentenceTransformer = FakeModel  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
+    assert shadow.encode_with_sentence_transformer("BAAI/bge-small-en-v1.5", ["a"]) == [[1.0, 0.0]]
+    assert calls == [{"model_name": "BAAI/bge-small-en-v1.5", "device": "cpu", "local_files_only": True}]
+
+
+def test_uncached_encoder_weights_fail_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import types
+
+    class FakeModel:
+        def __init__(self, model_name: str, **kwargs: object) -> None:
+            raise OSError("weights not cached")
+
+    fake = types.ModuleType("sentence_transformers")
+    fake.SentenceTransformer = FakeModel  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
+    with pytest.raises(shadow.ShadowUnavailable):
+        shadow.encode_with_sentence_transformer("BAAI/bge-base-en-v1.5", ["a"])
+
+
 def _boom_encoder(texts):
     raise shadow.ShadowUnavailable()
 
