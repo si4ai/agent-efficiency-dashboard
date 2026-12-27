@@ -1,0 +1,28 @@
+{
+  "balanced": {
+    "class_bands": {},
+    "default_band": {
+      "high": 0.3,
+      "low": 0.2,
+      "source": "config"
+    },
+    "gray_fallback": "undecided",
+    "name": "balanced",
+    "preferred_error": "equal",
+    "preset": "balanced",
+    "rationale": "balanced reference operating point."
+  },
+  "recall": {
+    "class_bands": {},
+    "default_band": {
+      "high": 0.25,
+      "low": 0.05,
+      "source": "config"
+    },
+    "gray_fallback": "accept",
+    "name": "recall",
+    "preferred_error": "false_positive",
+    "preset": "recall",
+    "rationale": "pre-LLM filter for aed priors-review: prefer high recall on duplicate_or_conflict with gray-band escalation."
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "classifier": "aed_skill_relevance",
+  "encoder_id": "hash-proj-v1",
+  "encoder_revision": "1",
+  "files": {
+    "head.json": "4455915771712b5993655f39ef0c50bc9c8820b94481e0cf9ba09ad7ae33998b",
+    "profiles.json": "bf14952aca545af2f41a744f99e7ed6e56df2f6d9a014e8b70467eb1cb3f3db8"
+  },
+  "head_type": "multiclass_softmax",
+  "labels": [
+    "needed",
+    "loaded_not_used"
+  ],
+  "manifest_sha256": "32495305dba24bb56ba8db02d85024fc5ea82d12dd451ed649ef946d63023dfc",
+  "profiles": [],
+  "status": "promoted",
+  "task": "multiclass",
+  "train_items": 158,
+  "version": "v0001"
+}

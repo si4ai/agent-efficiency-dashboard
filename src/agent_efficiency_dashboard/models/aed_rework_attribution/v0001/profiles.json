@@ -1,0 +1,41 @@
+{
+  "balanced": {
+    "class_bands": {},
+    "default_band": {
+      "high": 0.2,
+      "low": 0.1,
+      "source": "config"
+    },
+    "gray_fallback": "undecided",
+    "name": "balanced",
+    "preferred_error": "equal",
+    "preset": "balanced",
+    "rationale": "balanced operating point for PR/commit rework attribution."
+  },
+  "precision": {
+    "class_bands": {},
+    "default_band": {
+      "high": 0.4,
+      "low": 0.2,
+      "source": "config"
+    },
+    "gray_fallback": "reject",
+    "name": "precision",
+    "preferred_error": "false_negative",
+    "preset": "precision",
+    "rationale": "high-precision operating point."
+  },
+  "recall": {
+    "class_bands": {},
+    "default_band": {
+      "high": 0.23,
+      "low": 0.03,
+      "source": "config"
+    },
+    "gray_fallback": "accept",
+    "name": "recall",
+    "preferred_error": "false_positive",
+    "preset": "recall",
+    "rationale": "pre-LLM filter for aed v2 rework attribution: recall-biased on preventable_rework."
+  }
+}

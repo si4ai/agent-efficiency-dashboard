@@ -375,3 +375,24 @@ aed sessions --classifier-mode shadow --shadow-log ./shadow/aed_turn_steering.js
 `aed_priors_triage` scores prior statements from `aed priors-review`. `aed_turn_steering` scores user turns from the transcripts read by `aed sessions`. Both are recall-biased pre-filters: a missed candidate costs an unreviewed item, and a false positive costs one extra review line. while they stay in shadow, prefer false positives over false negatives.
 
 Scoring the pinned embedding models needs optional `sentence-transformers` (the `hybrid-classifier` sentence-transformers extra). If that dependency is missing, the command prints a hint on stderr and leaves the status-quo output unchanged. `hybrid-classifier` is not a runtime dependency of `aed`.
+
+Shadow mode also scores the ready office card #1665 candidate classifiers. They write
+separate logs under `<data-dir>/shadow/<classifier>.jsonl` and never change output:
+
+| classifier | command | input | encoder | default profile | preferred error |
+| --- | --- | --- | --- | --- | --- |
+| `aed_priors_dup_conflict` | `aed priors-review` | statement pairs that share a content token (at most 400 pairs) | hash projection | recall | false positive |
+| `aed_memory_decay` | `aed priors-review` | prior, persona, memory and skill statements | bge-base-en-v1.5 | recall | false positive |
+| `aed_semantic_thrash` | `aed sessions` | 5-step work windows from transcripts | hash projection | recall | false positive |
+| `aed_skill_relevance` | `aed sessions` | skill loads with the preceding user prompt | hash projection | recall | false positive |
+| `aed_cli_error_quality` | `aed sessions` | failed tool results | bge-small-en-v1.5 | balanced | equal |
+| `aed_rework_attribution` | `aed sessions` | transcript records that carry `subject` and `files` | hash projection | recall | false positive |
+| `aed_task_complexity` | `aed sessions` | transcript records that carry `subject` and `files` | hash projection | balanced | equal |
+
+These candidates are pre-review filters: a false positive costs one extra review
+line, and a false negative hides an item from review, so recall-biased profiles
+prefer false positives while the candidate stays in shadow. `aed_cli_error_quality`
+uses its balanced profile because its recall profile flags most errors, and
+`aed_task_complexity` has no recall profile. `aed_proxy_vs_outcome` is not bundled
+because its training is paused for a data gap. dense-encoder candidates print a
+hint and skip their log when optional `sentence-transformers` is missing.

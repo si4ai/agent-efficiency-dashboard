@@ -1,0 +1,26 @@
+{
+  "classifier": "aed_rework_attribution",
+  "encoder_id": "hash-proj-v1",
+  "encoder_revision": "1",
+  "files": {
+    "head.json": "7c56ef7895695986845a8d27f4cd463b37329c6c5f57fe8bc682fc7eddb8d3d2",
+    "profiles.json": "e5458e6518a6f49b072767f8b1930ce5fb3234f12bbfa5c83d508734781a5935"
+  },
+  "head_type": "linear_logistic",
+  "labels": [
+    "preventable_rework"
+  ],
+  "manifest_sha256": "bee891cd2d4403ddb299c4e1c9b739cc0b18405752825f60479003f6a70becbf",
+  "oof_folds": 5,
+  "positive_label": "preventable_rework",
+  "profiles": [
+    "balanced",
+    "precision",
+    "recall"
+  ],
+  "status": "promoted",
+  "task": "binary",
+  "temperature": 0.3,
+  "train_items": 891,
+  "version": "v0001"
+}

@@ -1,0 +1,47 @@
+{
+  "allow_judge": false,
+  "calibration": "temperature",
+  "classifier": "aed_memory_decay",
+  "encoder": {
+    "device": "cuda",
+    "dims": 768,
+    "dtype": "float32",
+    "encoder_id": "bge-base-en-v1.5",
+    "model_name": "BAAI/bge-base-en-v1.5",
+    "revision": "main",
+    "type": "sentence_transformer"
+  },
+  "files": {
+    "head.json": "5e66bee7a6093fde574f3849b59ad97ff554e5fc4064f725c3234e29280233c2",
+    "profiles.json": "5efdc77815d60b44940c6d2dd42e8cc8b18c49032f74fe4a397b6a39fb6299eb"
+  },
+  "head": {
+    "epochs": 160,
+    "l2": 0.005,
+    "learning_rate": 0.15,
+    "type": "linear_logistic"
+  },
+  "head_type": "linear_logistic",
+  "hyperparams": {
+    "epochs": 240,
+    "l2": 0.0005,
+    "learning_rate": 0.05,
+    "scale": 4.0
+  },
+  "labels": [
+    "stale_or_ephemeral_or_superseded"
+  ],
+  "manifest_sha256": "85c8a1eb5f56f9188d87ee19abc81d29d304243832221b56863d5d1a26353a8a",
+  "positive_label": "stale_or_ephemeral_or_superseded",
+  "profiles": [
+    "balanced",
+    "precision",
+    "recall"
+  ],
+  "status": "promoted",
+  "task": "binary",
+  "trial_id": "grid-r0-t021-f8d410",
+  "val_bal_thr": 0.59,
+  "val_rec_thr": 0.34,
+  "version": "v0001"
+}
