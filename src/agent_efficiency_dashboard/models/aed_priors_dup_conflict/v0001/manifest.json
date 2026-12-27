@@ -1,22 +1,43 @@
 {
+  "allow_judge": false,
+  "calibration": "temperature",
+  "calibration_fit_split": "oof_train_5fold_group",
   "classifier": "aed_priors_dup_conflict",
-  "encoder_id": "hash-proj-v1",
-  "encoder_revision": "1",
+  "cycle": "cycle_3_cpu",
+  "encoder": {
+    "device": "cpu",
+    "dims": 512,
+    "dtype": "float32",
+    "encoder_id": "hash-proj-512",
+    "revision": "1",
+    "type": "hash_projection"
+  },
   "files": {
-    "head.json": "2c1fdbab66715ed14e672a3fc1b45656b44b2f988497449fbd348000d8f84c40",
-    "profiles.json": "471dac6c3fa8598abc2b4d34b42af45179b6b318fde93b67f5b0efd2f09c2ba8"
+    "head.json": "2123637cc45610b7afa18c84b0246ac8e3bf2520f1a783ff1cf1e250e03f64c4",
+    "profiles.json": "82092359f9104450b7ca1aff31ae4b051549446cd0208bfa20e2fb365014630e"
+  },
+  "head": {
+    "epochs": 240,
+    "l2": 0.0005,
+    "learning_rate": 0.3,
+    "pos_weight": 2.0,
+    "type": "linear_logistic"
   },
   "head_type": "linear_logistic",
   "labels": [
     "independent",
     "duplicate_or_conflict"
   ],
-  "manifest_sha256": "cc9b6e26fe13a4cb76cdf780738d8bd5e2c7e2bc19336e1ec894cc41b688ab42",
+  "manifest_sha256": "e00fbd71025618abacb2f02ae3179995f5bc89fa0b98b886c38c7cf4acb4183f",
   "profiles": [
     "balanced",
     "recall"
   ],
+  "promoted_to_live": false,
+  "shadow_only": true,
   "status": "promoted",
-  "train_items": 309,
+  "trial_id": "cycle3-cpu-hash512-l2_0.0005-pw2.0-temperature",
+  "val_bal_thr": 0.56,
+  "val_rec_thr": 0.38,
   "version": "v0001"
 }

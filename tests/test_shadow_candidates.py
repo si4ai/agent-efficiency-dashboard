@@ -51,6 +51,17 @@ def _stub_encoder(dim: int):
     return encode
 
 
+def _stable_output(text: str) -> object:
+    """parse JSON output with generated_at normalized; priors-review stamps the wall clock."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return text
+    if isinstance(data, dict) and "generated_at" in data:
+        data["generated_at"] = "<normalized>"
+    return data
+
+
 @pytest.mark.parametrize("name", NEW)
 def test_bundled_candidate_loads(name: str) -> None:
     loaded = candidates.load_candidate(name)
@@ -122,7 +133,7 @@ def test_hash_scores_match_hybrid_classifier_reference() -> None:
     vector = candidates.hash_projection([SAMPLE["aed_semantic_thrash"]], dims=loaded.dims)[0]
     scores = candidates.calibrate(loaded, candidates.raw_scores(loaded, vector))
     assert 0.0 < scores["semantic_thrash"] < 1.0
-    assert loaded.calibrator == {"method": "temperature", "temperature": 0.9}
+    assert loaded.calibrator == {"method": "temperature", "temperature": 0.2}
 
 
 def _session_fixture(tmp_path: Path) -> Path:
@@ -196,7 +207,7 @@ def test_sessions_shadow_logs_candidates_without_changing_output(
     ])
     assert rc == 0
     shadowed = capsys.readouterr()
-    assert shadowed.out == baseline.out
+    assert _stable_output(shadowed.out) == _stable_output(baseline.out)
     assert turn_log.is_file()
     for name in candidates.SESSION_CANDIDATES:
         log = data_dir / "shadow" / f"{name}.jsonl"
@@ -229,7 +240,7 @@ def test_priors_shadow_logs_candidates_without_changing_output(
         "--classifier-mode", "shadow",
     ])
     assert rc == 0
-    assert capsys.readouterr().out == baseline
+    assert _stable_output(capsys.readouterr().out) == _stable_output(baseline)
     for name in candidates.PRIORS_CANDIDATES:
         log = data_dir / "shadow" / f"{name}.jsonl"
         assert log.is_file(), name
@@ -283,22 +294,22 @@ def test_threshold_boundaries_pin_accept_gray_and_reject() -> None:
     """kill a flipped high-threshold comparison on the binary profile bands."""
     loaded = candidates.load_candidate("aed_semantic_thrash")
     label = "semantic_thrash"
-    # precision: high 0.8, low 0.55, gray_fallback reject
-    assert candidates.profile_decision(loaded, {label: 0.8}, "precision") == "accept"
-    assert candidates.profile_decision(loaded, {label: 0.9}, "precision") == "accept"
-    assert candidates.profile_decision(loaded, {label: 0.799999}, "precision") == "reject"
-    assert candidates.profile_decision(loaded, {label: 0.55}, "precision") == "reject"
-    assert candidates.profile_decision(loaded, {label: 0.549999}, "precision") == "reject"
-    # balanced: high 0.65, low 0.4, gray_fallback undecided
-    assert candidates.profile_decision(loaded, {label: 0.65}, "balanced") == "accept"
-    assert candidates.profile_decision(loaded, {label: 0.649999}, "balanced") == "gray"
-    assert candidates.profile_decision(loaded, {label: 0.4}, "balanced") == "gray"
-    assert candidates.profile_decision(loaded, {label: 0.399999}, "balanced") == "reject"
-    # recall: high 0.55, low 0.25, gray_fallback accept
-    assert candidates.profile_decision(loaded, {label: 0.55}, "recall") == "accept"
-    assert candidates.profile_decision(loaded, {label: 0.549999}, "recall") == "accept"
-    assert candidates.profile_decision(loaded, {label: 0.25}, "recall") == "accept"
-    assert candidates.profile_decision(loaded, {label: 0.249999}, "recall") == "reject"
+    # precision: high 0.94, low 0.79, gray_fallback reject
+    assert candidates.profile_decision(loaded, {label: 0.94}, "precision") == "accept"
+    assert candidates.profile_decision(loaded, {label: 0.99}, "precision") == "accept"
+    assert candidates.profile_decision(loaded, {label: 0.939999}, "precision") == "reject"
+    assert candidates.profile_decision(loaded, {label: 0.79}, "precision") == "reject"
+    assert candidates.profile_decision(loaded, {label: 0.789999}, "precision") == "reject"
+    # balanced: high 0.79, low 0.63, gray_fallback undecided
+    assert candidates.profile_decision(loaded, {label: 0.79}, "balanced") == "accept"
+    assert candidates.profile_decision(loaded, {label: 0.789999}, "balanced") == "gray"
+    assert candidates.profile_decision(loaded, {label: 0.63}, "balanced") == "gray"
+    assert candidates.profile_decision(loaded, {label: 0.629999}, "balanced") == "reject"
+    # recall: high 0.62, low 0.47, gray_fallback accept
+    assert candidates.profile_decision(loaded, {label: 0.62}, "recall") == "accept"
+    assert candidates.profile_decision(loaded, {label: 0.619999}, "recall") == "accept"
+    assert candidates.profile_decision(loaded, {label: 0.47}, "recall") == "accept"
+    assert candidates.profile_decision(loaded, {label: 0.469999}, "recall") == "reject"
 
 
 def test_linear_logistic_raw_score_is_sigmoid_not_inverted() -> None:
@@ -320,3 +331,104 @@ def test_linear_logistic_raw_score_is_sigmoid_not_inverted() -> None:
     got = candidates.raw_scores(loaded, vector)["semantic_thrash"]
     assert got == pytest.approx(expected, abs=1e-12)
     assert got != pytest.approx(1.0 - expected, abs=1e-6)
+
+
+def _compact_session() -> list[dict]:
+    """compact export records: lengths only, no turn text and no error text."""
+    return [
+        {"p": 1, "k": "text", "n": "", "role": "user", "len": 40, "trig": "user_or_wake"},
+        {"p": 2, "k": "use", "n": "shell", "role": "assistant", "len": 30, "cmd": '{"command":"pytest -q"}'},
+        {"p": 3, "k": "result", "n": "shell", "role": "tool", "len": 120, "exit": [1], "flags": ["shell_nonzero"]},
+    ]
+
+
+def _history_point(source: str, item: str, metric: str, title: str, project: str = "builder") -> dict:
+    return {
+        "ts": "2026-12-26T00:00:00Z",
+        "project": project,
+        "metric": metric,
+        "value": 1.0,
+        "unit": "prs",
+        "source": source,
+        "key": f"{source}:{item}:{metric}",
+        "dims": {"title": title},
+    }
+
+
+def test_collected_history_titles_feed_rework_and_task_complexity(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    transcript = tmp_path / "tx-compact.json"
+    transcript.write_text(json.dumps(_compact_session()), encoding="utf-8")
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    cfg = tmp_path / "aed.toml"
+    cfg.write_text(
+        f'data_dir = "{data_dir}"\n\n[[collectors]]\nname = "demo-prs"\ntype = "jsonl"\n'
+        f'project = "demo-repo"\npath = "{tmp_path / "prs.jsonl"}"\n\n  [[collectors.metrics]]\n  name = "merged_prs"\n  unit = "prs"\n',
+        encoding="utf-8",
+    )
+    points = [
+        _history_point("demo-prs", "7", "merged_prs", "fix(cli): handle empty input"),
+        _history_point("demo-prs", "7", "merged_prs_again", "fix(cli): handle empty input"),
+        _history_point("demo-prs", "8", "merged_prs", "feat: add compact export"),
+        {**_history_point("demo-ci", "9", "ci_runs", ""), "dims": {"workflowName": "ci"}},
+    ]
+    (data_dir / "history.jsonl").write_text(
+        "".join(json.dumps(p) + "\n" for p in points), encoding="utf-8"
+    )
+    rc = main([
+        "sessions", "--config", str(cfg), "--transcript", str(transcript), "--data-dir", str(data_dir),
+        "--json", "--classifier-mode", "shadow",
+    ])
+    assert rc == 0
+    capsys.readouterr()
+    for name in ("aed_rework_attribution", "aed_task_complexity"):
+        rows = [
+            json.loads(line)
+            for line in (data_dir / "shadow" / f"{name}.jsonl").read_text(encoding="utf-8").splitlines()
+            if line
+        ]
+        assert len(rows) == 2, name
+    expected = inputs.task_complexity_text({"subject": "fix(cli): handle empty input", "repo": "demo-repo"})
+    assert expected.startswith("repo: demo-repo\n")
+
+
+def test_collected_records_do_not_duplicate_embedded_commit_records() -> None:
+    embedded = [[{"subject": "fix(cli): handle empty input", "repo": "demo-repo", "files": []}]]
+    collected = [
+        {"subject": "fix(cli): handle empty input", "repo": "demo-repo", "files": []},
+        {"subject": "feat: add compact export", "repo": "demo-repo", "files": []},
+    ]
+    assert len(inputs.rework_items(embedded)) == 1
+    assert len(inputs.rework_items(embedded, collected)) == 2
+    assert len(inputs.task_complexity_items(embedded, collected)) == 2
+
+
+def test_compact_error_and_turn_keys_are_read_when_present() -> None:
+    recs = _compact_session()
+    assert shadow.collect_user_turns(recs) == []
+    assert inputs.cli_error_items([recs]) == []
+    with_text = [
+        {**recs[0], "txt": "no, that is wrong, use the other file"},
+        recs[1],
+        {**recs[2], "err": "AssertionError: expected 3 got 4"},
+    ]
+    assert shadow.collect_user_turns(with_text) == ["USER: no, that is wrong, use the other file"]
+    errors = inputs.cli_error_items([with_text])
+    assert len(errors) == 1
+    assert "ERROR: AssertionError: expected 3 got 4" in errors[0].text
+    assert "COMMAND: pytest -q" in errors[0].text
+
+
+def test_shadow_extra_is_declared_and_hint_names_install_command() -> None:
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python 3.10
+        import tomli as tomllib  # type: ignore[no-redef]
+
+    data = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
+    extra = data["project"]["optional-dependencies"]["shadow"]
+    assert "sentence-transformers>=3.0" in extra
+    assert 'uv tool install "agent-efficiency-dashboard[shadow]"' in shadow.MISSING_ENCODER_HINT
+    assert 'pip install "agent-efficiency-dashboard[shadow]"' in shadow.FALLBACK_HINT
