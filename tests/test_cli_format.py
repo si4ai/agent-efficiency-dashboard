@@ -211,3 +211,53 @@ def test_bad_format_on_text_commands_lists_choices(cmd: str, tmp_path: Path, cap
     assert main(_argv(cmd, data, ["--format", "bogus"])) == 2
     err = json.loads(capsys.readouterr().err)
     assert err["valid_options"] == ["markdown", "md", "json"]
+
+
+NON_MERMAID = ("init", "export", "refresh", "mark", "brief", "diff", "drags", "entities")
+
+
+@pytest.mark.parametrize("cmd", NON_MERMAID)
+@pytest.mark.parametrize(
+    "flags",
+    (
+        ["--md", "--format", "mermaid"],
+        ["--json", "--format", "mermaid"],
+        ["--format", "mermaid", "--md"],
+        ["--format=mermaid", "--json"],
+        ["--md", "--format", "markdown-mermaid"],
+    ),
+)
+def test_mermaid_conflict_on_non_mermaid_commands_reports_conflict(
+    cmd: str, flags: list[str], tmp_path: Path, capsys
+) -> None:
+    data = _setup(tmp_path, capsys)
+    assert main(_argv(cmd, data, flags)) == 2, (cmd, flags)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    err = json.loads(captured.err)
+    assert "conflicting output format flags" in err["error"]
+    assert "pass only one of --format, --md, --json" in err["error"]
+    assert err["example"].startswith(f"aed {cmd} ")
+
+
+@pytest.mark.parametrize("cmd", NON_MERMAID)
+@pytest.mark.parametrize("value", ("mermaid", "markdown-mermaid"))
+def test_mermaid_alone_on_non_mermaid_commands_stays_invalid_choice(
+    cmd: str, value: str, tmp_path: Path, capsys
+) -> None:
+    data = _setup(tmp_path, capsys)
+    assert main(_argv(cmd, data, ["--format", value])) == 2
+    err = json.loads(capsys.readouterr().err)
+    assert f"invalid choice: '{value}'" in err["error"]
+    assert err["valid_options"] == ["markdown", "md", "json"]
+
+
+@pytest.mark.parametrize("cmd", NON_MERMAID)
+@pytest.mark.parametrize("flags", (["--format", "bogus", "--md"], ["--json", "--format", "bogus"]))
+def test_unknown_format_with_shorthand_stays_invalid_choice(
+    cmd: str, flags: list[str], tmp_path: Path, capsys
+) -> None:
+    data = _setup(tmp_path, capsys)
+    assert main(_argv(cmd, data, flags)) == 2
+    err = json.loads(capsys.readouterr().err)
+    assert "invalid choice: 'bogus'" in err["error"]

@@ -85,3 +85,31 @@ def test_refresh_help_examples_run_after_fresh_init(tmp_path: Path, capsys) -> N
             capsys.readouterr()
     finally:
         os.chdir(cwd)
+
+
+def _has_unquoted_shell_meta(line: str) -> bool:
+    quote = ""
+    for ch in line:
+        if quote:
+            if ch == quote:
+                quote = ""
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+        elif ch in "([":
+            return True
+    return bool(quote)
+
+
+def test_refresh_help_example_lines_are_valid_shell_syntax(capsys) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["refresh", "--help"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    lines = out.split("examples:", 1)[1].splitlines()
+    examples = [line.strip() for line in lines if line.strip().startswith("aed ")]
+    assert "aed refresh --collector NAME --json" in examples
+    for example in examples:
+        assert not _has_unquoted_shell_meta(example), example
+        argv = shlex.split(example)
+        assert argv[0] == "aed"

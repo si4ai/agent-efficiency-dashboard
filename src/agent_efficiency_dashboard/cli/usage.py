@@ -65,8 +65,9 @@ EXAMPLES = {
         "examples:\n"
         "  aed refresh\n"
         "  aed refresh --json\n"
-        "  aed refresh --collector NAME --json  (NAME is a [[collectors]] name from aed.toml; "
-        "the starter config from aed init has none yet)"
+        "  aed refresh --collector NAME --json\n"
+        "note: NAME is a [[collectors]] name from aed.toml; "
+        "the starter config from aed init has none yet"
     ),
     "mark": (
         "examples:\n"
