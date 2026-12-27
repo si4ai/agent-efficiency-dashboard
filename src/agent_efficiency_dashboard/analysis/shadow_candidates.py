@@ -35,6 +35,7 @@ from agent_efficiency_dashboard.analysis.shadow_classifiers import (
     encode_with_sentence_transformer,
     hash_projection,
     input_hash,
+    no_items_hint,
 )
 
 
@@ -267,10 +268,14 @@ def run_candidate_shadow(
     encoder: Any | None = None,
 ) -> str | None:
     """score items with one bundled candidate and append shadow rows; return a hint on failure."""
+    if not items:
+        return no_items_hint(classifier)
     try:
         rows = score_candidate(classifier, items, encoder=encoder)
         if rows:
             append_shadow_rows(log_path, rows)
+        else:
+            return no_items_hint(classifier)
     except ShadowUnavailable as exc:
         return f"{classifier}: {exc.hint}"
     except OSError as exc:

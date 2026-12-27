@@ -45,6 +45,31 @@ MISSING_ENCODER_HINT = (
     "status-quo output is unchanged"
 )
 
+FALLBACK_HINT = (
+    "shadow classifier {classifier}: dense encoder unavailable ({reason}); "
+    "scored with the stdlib hash_champ member only, so rows are a hash_champ fallback "
+    "and not the full ensemble; install optional sentence-transformers "
+    "(hybrid-classifier sentence-transformers extra) to score the ensemble; "
+    "status-quo output is unchanged"
+)
+
+NO_ITEMS_HINT = (
+    "shadow classifier {classifier} scored 0 items: no inputs to score, so no shadow rows "
+    "were written; status-quo output is unchanged"
+)
+
+
+def no_items_hint(classifier: str) -> str:
+    return NO_ITEMS_HINT.format(classifier=classifier)
+
+
+def _reason(exc: "ShadowUnavailable") -> str:
+    text = exc.hint
+    suffix = "; status-quo output is unchanged"
+    if text.endswith(suffix):
+        text = text[: -len(suffix)]
+    return text
+
 encoder_fn = Any
 
 
@@ -191,8 +216,22 @@ def score_turn_steering(
     *,
     encoder: encoder_fn | None = None,
 ) -> list[dict[str, Any]]:
+    rows, _hint = score_turn_steering_with_fallback(items, encoder=encoder)
+    return rows
+
+
+def score_turn_steering_with_fallback(
+    items: list[ShadowItem],
+    *,
+    encoder: encoder_fn | None = None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """score the bge_base + hash_champ ensemble.
+
+    When the dense encoder is unavailable, fall back to the stdlib hash_champ
+    member alone (same locked threshold) and return a stderr hint saying so.
+    """
     if not items:
-        return []
+        return [], None
     base = bundled_version_dir("aed_turn_steering")
     ensemble = _read_json(base / "ensemble.json")
     threshold = float(ensemble["threshold"]["locked"])
@@ -202,17 +241,29 @@ def score_turn_steering(
     texts = [item.text for item in items]
     encode = encoder or (lambda batch: encode_with_sentence_transformer(TURN_MODEL, batch))
     started = time.perf_counter()
-    bge_vectors = encode(texts)
+    hint: str | None = None
+    bge_vectors: list[list[float]] = []
+    fallback = False
+    try:
+        bge_vectors = encode(texts)
+    except ShadowUnavailable as exc:
+        fallback = True
+        hint = FALLBACK_HINT.format(classifier="aed_turn_steering", reason=_reason(exc))
     hash_vectors = hash_projection(texts, dims=int(hash_head["dims"]))
     elapsed_ms = (time.perf_counter() - started) * 1000.0
     per_item = elapsed_ms / len(items)
     rows: list[dict[str, Any]] = []
     w_bge = float(weights["bge_base"])
     w_hash = float(weights["hash_champ"])
+    if fallback:
+        bge_vectors = [[] for _ in items]
     for item, bge_vec, hash_vec in zip(items, bge_vectors, hash_vectors):
-        bge_scores = score_linear(bge_head, bge_vec)
         hash_scores = score_linear(hash_head, hash_vec)
-        p_corr = w_bge * bge_scores["correction"] + w_hash * hash_scores["correction"]
+        if fallback:
+            p_corr = hash_scores["correction"]
+        else:
+            bge_scores = score_linear(bge_head, bge_vec)
+            p_corr = w_bge * bge_scores["correction"] + w_hash * hash_scores["correction"]
         if p_corr >= threshold:
             label = "correction"
             confidence = p_corr
@@ -228,7 +279,7 @@ def score_turn_steering(
                 "latency_ms": round(per_item, 3),
             }
         )
-    return rows
+    return rows, hint
 
 
 def append_shadow_rows(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -383,18 +434,24 @@ def run_shadow(
     encoder: encoder_fn | None = None,
 ) -> str | None:
     """score items and append shadow rows. Return a hint when scoring cannot run."""
+    hint: str | None = None
+    if classifier not in ("aed_priors_triage", "aed_turn_steering"):
+        return f"unknown shadow classifier: {classifier}; status-quo output is unchanged"
+    if not items:
+        return no_items_hint(classifier)
     try:
         if classifier == "aed_priors_triage":
             rows = score_priors_triage(items, encoder=encoder)
-        elif classifier == "aed_turn_steering":
-            rows = score_turn_steering(items, encoder=encoder)
         else:
-            return f"unknown shadow classifier: {classifier}; status-quo output is unchanged"
-        append_shadow_rows(log_path, rows)
+            rows, hint = score_turn_steering_with_fallback(items, encoder=encoder)
+        if rows:
+            append_shadow_rows(log_path, rows)
+        else:
+            return no_items_hint(classifier)
     except ShadowUnavailable as exc:
         return exc.hint
     except OSError as exc:
         return f"could not write shadow log {log_path.name}: {exc}; status-quo output is unchanged"
     except (ValueError, KeyError, json.JSONDecodeError) as exc:
         return f"shadow classifier {classifier} could not score bundled artifacts: {exc}; status-quo output is unchanged"
-    return None
+    return hint
