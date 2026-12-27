@@ -235,6 +235,7 @@ aed render --format mermaid --out EFFICIENCY.md
 aed mark --label "trim skill" --project worker-alpha --kind skill
 aed diff --marker m1
 aed export
+aed cost
 ```
 
 Precedence: CLI flags > environment (`$AED_CONFIG`, `$AED_DATA_DIR`) > `aed.toml` > defaults (`.aed-data`).
@@ -275,6 +276,21 @@ When transcripts carry no usage fields, the token split is reported as unavailab
 aed sessions
 aed sessions --transcript ./transcripts/*.json --format mermaid
 aed sessions --idle-minutes 10 --livelock-repeats 4 --json
+```
+
+## cost per verified outcome
+
+`aed cost` joins token and usage spend against verified outcomes (completed cards, merged PRs, and passed remeasures) and reports spend per outcome instead of a raw token count. It prints compact Markdown by default; `--json` (or `--format json`) prints deterministic JSON, and `--md` / `--format md` select Markdown explicitly.
+
+- **spend:** history points whose metric is a spend metric (`tokens`, `input_tokens`, `output_tokens`, `total_tokens`, `token_spend`, `usage_spend`, `weighted_cost`, `cost` by default; override with `--spend-metric`, repeatable). When history has no spend points, spend falls back to the weighted input-token cost of transcript usage, using the same `[sessions]` cache-class weights as `aed sessions` (relative input-token cost units, not currency). `--no-transcripts` turns that fallback off.
+- **outcomes:** history points whose metric counts a verified outcome: completed cards (`completed_cards`, `cards_completed`, `cards_done`, `closed_cards`), merged PRs (`merged_prs`), and passed remeasures (`passed_remeasures`, `remeasures_passed`, `remeasure_passed`, `remeasure_pass`). Override with `--card-metric`, `--pr-metric`, and `--remeasure-metric`. Any collector (`jsonl`, `csv`, `command`) can record these metrics.
+- **join:** spend and outcomes are grouped by project, and totals cover every project in scope. `--project` and `--since` narrow the window. `cost_per_outcome = spend / outcome count` is reported per completed card, per merged PR, per passed remeasure, and per combined verified outcome. The combined count sums the three kinds, so work recorded both as a card and as a PR is counted once per kind.
+- **missing data:** a cost is `N/A` in Markdown and `null` in JSON when spend is missing, when an outcome kind was never recorded, or when its count is zero. The `status` field says which: `ok`, `missing_spend`, `missing_outcomes`, `zero_outcomes`, or `missing_spend_and_outcomes`. Outcome counts that were never recorded are `null` / `N/A`, not zero.
+
+```bash
+aed cost
+aed cost --project builder --since 2026-12-20T00:00:00Z --json
+aed cost --spend-metric tokens --card-metric cards_done --remeasure-metric remeasure_pass --md
 ```
 
 ## built-in collectors

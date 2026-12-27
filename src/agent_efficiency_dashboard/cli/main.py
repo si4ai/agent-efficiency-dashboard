@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from agent_efficiency_dashboard import __version__
+from agent_efficiency_dashboard.analysis.cost_per_outcome import compute_cost_per_outcome
 from agent_efficiency_dashboard.analysis.diff import BeforeAfterDiffAnalyzer
 from agent_efficiency_dashboard.analysis.drags import TopDragsAnalyzer
 from agent_efficiency_dashboard.analysis.entities import EntityReportBuilder
@@ -53,6 +54,7 @@ from agent_efficiency_dashboard.config import (
 )
 from agent_efficiency_dashboard.domain.models import MARKER_KINDS, ExperimentMarker
 from agent_efficiency_dashboard.pipeline import RefreshService, build_summary, current_points
+from agent_efficiency_dashboard.renderers.cost_report import render_cost_markdown
 from agent_efficiency_dashboard.renderers.dashboard_payload import DashboardPayloadRenderer
 from agent_efficiency_dashboard.renderers.json_view import JsonViewRenderer
 from agent_efficiency_dashboard.renderers.markdown import AgentMarkdownRenderer
@@ -396,6 +398,16 @@ def build_parser() -> SelfDescribingParser:
         help="JSONL path for --classifier-mode shadow (default: <data-dir>/shadow/aed_turn_steering.jsonl).",
     )
 
+    p_cost = add_cmd("cost")
+    p_cost.add_argument("--project", default=None, help="filter to one project or agent.")
+    p_cost.add_argument("--since", default=None, help="only include spend and outcomes on or after ISO-8601 UTC timestamp.")
+    p_cost.add_argument("--spend-metric", action="append", default=[], help="history metric that records token or usage spend (repeatable; default: tokens, input_tokens, output_tokens, total_tokens, token_spend, usage_spend, weighted_cost, cost).")
+    p_cost.add_argument("--card-metric", action="append", default=[], help="history metric that counts completed cards (repeatable; default: completed_cards, cards_completed, cards_done, closed_cards).")
+    p_cost.add_argument("--pr-metric", action="append", default=[], help="history metric that counts merged PRs (repeatable; default: merged_prs).")
+    p_cost.add_argument("--remeasure-metric", action="append", default=[], help="history metric that counts passed remeasures (repeatable; default: passed_remeasures, remeasures_passed, remeasure_passed, remeasure_pass).")
+    p_cost.add_argument("--no-transcripts", action="store_true", help="Do not fall back to transcript usage for spend when history has no spend points.")
+    _add_output_format_flags(p_cost, default="markdown", choices=TEXT_FORMATS)
+
     p_exp = add_cmd("export")
     p_exp.add_argument("--out", default=None, help="Output path for latest.json (default: <data-dir>/latest.json).")
     _add_output_format_flags(p_exp, default="markdown", choices=TEXT_FORMATS)
@@ -481,7 +493,7 @@ def _run(args: argparse.Namespace) -> int:
         _write_or_print(out, args.out)
         return 0
 
-    allow_missing = args.command in ("brief", "drags", "diff", "entities", "priors-review", "render", "export", "mark", "sessions")
+    allow_missing = args.command in ("brief", "drags", "diff", "entities", "priors-review", "render", "export", "mark", "sessions", "cost")
     config = load_config(config_path, data_dir, known_types=registry.types(), allow_missing=allow_missing)
 
     if args.command == "refresh":
@@ -711,6 +723,25 @@ def _run(args: argparse.Namespace) -> int:
                 )
                 if hint:
                     sys.stderr.write(hint + "\n")
+        return 0
+
+    if args.command == "cost":
+        since_dt = parse_time(args.since) if args.since else None
+        report = compute_cost_per_outcome(
+            config,
+            history,
+            project=args.project,
+            since=since_dt,
+            spend_metrics=args.spend_metric,
+            card_metrics=args.card_metric,
+            pr_metrics=args.pr_metric,
+            remeasure_metrics=args.remeasure_metric,
+            transcripts=not args.no_transcripts,
+        )
+        if _output_format(args) == "json":
+            sys.stdout.write(JsonViewRenderer().render("cost", report))
+        else:
+            sys.stdout.write(render_cost_markdown(report))
         return 0
 
     if args.command == "render":

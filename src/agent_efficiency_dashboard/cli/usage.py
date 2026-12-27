@@ -18,6 +18,7 @@ COMMANDS = (
     "render",
     "export",
     "sessions",
+    "cost",
 )
 
 PRECEDENCE_NOTE = (
@@ -51,6 +52,15 @@ DESCRIPTIONS = {
         "tool-error retry livelocks. Reads --transcript PATH (repeatable) or configured transcripts "
         "collectors. Thresholds default from [sessions] in aed.toml. Defaults are recall-biased "
         "discovery settings: a false positive costs one review line, a false negative hides token burn."
+    ),
+    "cost": (
+        "cost per verified outcome: join token and usage spend against completed cards, merged PRs and "
+        "passed remeasures, and show spend per outcome (per completed card, per merged PR, per passed "
+        "remeasure, and per combined verified outcome), in total and by project. Spend comes from "
+        "history points whose metric is a spend metric (--spend-metric), or else from transcript usage "
+        "weighted like aed sessions. Outcomes are history points whose metric names a verified outcome "
+        "(--card-metric, --pr-metric, --remeasure-metric). A cost is N/A (null in JSON) when spend is "
+        "missing, when an outcome kind was never recorded, or when its count is zero; status says which."
     ),
 }
 
@@ -120,6 +130,12 @@ EXAMPLES = {
         "  aed sessions\n"
         "  aed sessions --transcript ./transcripts/*.json --format mermaid\n"
         "  aed sessions --idle-minutes 10 --livelock-repeats 4 --json"
+    ),
+    "cost": (
+        "examples:\n"
+        "  aed cost\n"
+        "  aed cost --project builder --since 2026-12-20T00:00:00Z --json\n"
+        "  aed cost --spend-metric tokens --card-metric cards_done --remeasure-metric remeasure_pass --md"
     ),
 }
 
