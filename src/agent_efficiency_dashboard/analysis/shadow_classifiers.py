@@ -131,9 +131,10 @@ def encode_with_sentence_transformer(model_name: str, texts: list[str]) -> list[
     except ImportError as exc:
         raise ShadowUnavailable() from exc
     try:
-        model = SentenceTransformer(model_name, device="cpu")
+        # local_files_only: never download weights from shadow scoring; uncached weights fail open.
+        model = SentenceTransformer(model_name, device="cpu", local_files_only=True)
         raw = model.encode(list(texts), normalize_embeddings=True)
-    except Exception as exc:  # model download or runtime failure must not change status quo
+    except Exception as exc:  # missing cached weights or runtime failure must not change status quo
         raise ShadowUnavailable(
             "shadow classifier could not load the pinned embedding model "
             f"{model_name}: {type(exc).__name__}; status-quo output is unchanged"
