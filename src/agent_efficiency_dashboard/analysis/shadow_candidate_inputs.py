@@ -870,24 +870,122 @@ def _statement_text(statement: dict[str, Any]) -> str:
     return re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", str(statement.get("text", "")).strip())
 
 
+_LOCATION_RE = re.compile(r"^(?P<path>.+):(?P<start>\d+)(?:-(?P<end>\d+))?$")
+_PAIR_FINDING_DECISIONS = {"conflicts": "conflict", "duplicates": "duplicate"}
+
+
+def _statement_location(statement: dict[str, Any]) -> tuple[str, int] | None:
+    path = statement.get("path")
+    line = statement.get("line")
+    if not path or line is None:
+        return None
+    try:
+        return (str(path), int(line))
+    except (TypeError, ValueError):
+        return None
+
+
+def _finding_locations(finding: dict[str, Any]) -> set[tuple[str, int]]:
+    """(path, line) pairs a finding cites: its own location plus evidence locations."""
+    refs: list[Any] = [finding.get("location")]
+    evidence = finding.get("evidence")
+    if isinstance(evidence, dict):
+        extra = evidence.get("locations")
+        if isinstance(extra, (list, tuple)):
+            refs.extend(extra)
+    out: set[tuple[str, int]] = set()
+    for ref in refs:
+        if not isinstance(ref, str):
+            continue
+        m = _LOCATION_RE.match(ref.strip())
+        if not m:
+            continue
+        start = int(m.group("start"))
+        end = int(m.group("end") or start)
+        if end < start or end - start > 1000:
+            end = start
+        for line in range(start, end + 1):
+            out.add((m.group("path"), line))
+    path = finding.get("path")
+    line_start = finding.get("line_start")
+    if path and isinstance(line_start, int):
+        line_end = finding.get("line_end")
+        end = line_end if isinstance(line_end, int) and line_start <= line_end <= line_start + 1000 else line_start
+        for line in range(line_start, end + 1):
+            out.add((str(path), line))
+    return out
+
+
+def _status_quo_pair_index(
+    copies: list[list[dict[str, Any]]], findings: list[dict[str, Any]]
+) -> tuple[dict[int, set[int]], dict[int, set[int]]]:
+    """map finding ids to the candidate statements they cite, split by decision kind.
+
+    copies[k] holds the kept statement k plus exact repeats folded into it.
+    A duplicates or conflicts finding flags every pair of candidate statements it
+    cites. An exact duplicate finding cites one location per copy, so two cited
+    copies that map to two different candidate statements are a flagged pair. A finding that cites fewer than two statement locations still flags
+    candidate statements whose text repeats its excerpt.
+    """
+    owner: dict[tuple[str, int], int] = {}
+    for k, group in enumerate(copies):
+        for st in group:
+            loc = _statement_location(st)
+            if loc is not None:
+                owner.setdefault(loc, k)
+    dup_groups: dict[int, set[int]] = {}
+    conflict_groups: dict[int, set[int]] = {}
+    known = set(owner)
+    for finding in findings:
+        if not isinstance(finding, dict):
+            continue
+        decision = _PAIR_FINDING_DECISIONS.get(str(finding.get("check") or ""))
+        if decision is None:
+            continue
+        cited = _finding_locations(finding) & known
+        members = {owner[loc] for loc in cited}
+        if len(cited) < 2:
+            excerpt = _norm_text(re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", str(finding.get("excerpt") or "").strip()))
+            if excerpt:
+                members |= {k for k, group in enumerate(copies) if _norm_text(_statement_text(group[0])) == excerpt}
+        groups = conflict_groups if decision == "conflict" else dup_groups
+        groups[id(finding)] = members
+    return dup_groups, conflict_groups
+
+
+def _pair_status_quo(i: int, j: int, dup_groups: dict[int, set[int]], conflict_groups: dict[int, set[int]]) -> str:
+    if any(i in members and j in members for members in conflict_groups.values()):
+        return "conflict"
+    if any(i in members and j in members for members in dup_groups.values()):
+        return "duplicate"
+    return "distinct"
+
+
 def dup_conflict_items(statements: list[dict[str, Any]], findings: list[dict[str, Any]]) -> list[ShadowItem]:
     """candidate pairs: distinct statements that share at least one content token, capped at PAIR_LIMIT.
 
     Recall bias lives in the candidate choice: pairs with no shared content token are
     skipped because the trained pairs with very low overlap were background negatives.
+    status_quo_decision records what priors-review already decided for the pair:
+    'duplicate' or 'conflict' when a duplicates or conflicts finding flags it, else 'distinct'.
     """
-    uniq: list[tuple[str, str, str]] = []
-    seen: set[str] = set()
+    uniq: list[tuple[str, str, str, dict[str, Any]]] = []
+    seen: dict[str, int] = {}
+    copies: list[list[dict[str, Any]]] = []
     for st in statements:
         text = _statement_text(st)
         if not text:
             continue
         norm = _norm_text(text)
         if norm in seen:
+            # an exact repeat is folded into the first copy; keep its location so a
+            # duplicates finding that cites the repeat still maps to this statement
+            copies[seen[norm]].append(st)
             continue
-        seen.add(norm)
-        uniq.append((str(st.get("kind") or "office"), text, norm))
-    toks = [set(_content_tokens(text)) for _k, text, _n in uniq]
+        seen[norm] = len(uniq)
+        uniq.append((str(st.get("kind") or "office"), text, norm, st))
+        copies.append([st])
+    toks = [set(_content_tokens(text)) for _k, text, _n, _s in uniq]
     scored: list[tuple[float, int, int]] = []
     for i in range(len(uniq)):
         for j in range(i + 1, len(uniq)):
@@ -897,12 +995,13 @@ def dup_conflict_items(statements: list[dict[str, Any]], findings: list[dict[str
             union = toks[i] | toks[j]
             scored.append((len(inter) / len(union), i, j))
     scored.sort(key=lambda row: (-row[0], row[1], row[2]))
+    dup_groups, conflict_groups = _status_quo_pair_index(copies, findings)
     items: list[ShadowItem] = []
     for _jac, i, j in scored[:PAIR_LIMIT]:
         items.append(
             ShadowItem(
                 text=dup_pair_text(uniq[i][0], uniq[i][1], uniq[j][0], uniq[j][1]),
-                status_quo_decision="distinct",
+                status_quo_decision=_pair_status_quo(i, j, dup_groups, conflict_groups),
             )
         )
     return items

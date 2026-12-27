@@ -2,9 +2,9 @@
   "balanced": {
     "class_bands": {},
     "default_band": {
-      "high": 0.65,
-      "low": 0.4,
-      "source": "config"
+      "high": 0.79,
+      "low": 0.63,
+      "source": "calibrated:val:balanced_c4_cpu"
     },
     "gray_fallback": "undecided",
     "name": "balanced",
@@ -15,9 +15,9 @@
   "precision": {
     "class_bands": {},
     "default_band": {
-      "high": 0.8,
-      "low": 0.55,
-      "source": "config"
+      "high": 0.94,
+      "low": 0.79,
+      "source": "calibrated:val:precision_c4_cpu"
     },
     "gray_fallback": "reject",
     "name": "precision",
@@ -28,9 +28,9 @@
   "recall": {
     "class_bands": {},
     "default_band": {
-      "high": 0.55,
-      "low": 0.25,
-      "source": "config"
+      "high": 0.62,
+      "low": 0.47,
+      "source": "calibrated:val:recall_c4_cpu"
     },
     "gray_fallback": "accept",
     "name": "recall",
