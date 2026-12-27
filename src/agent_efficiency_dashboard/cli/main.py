@@ -23,6 +23,7 @@ from agent_efficiency_dashboard.analysis.shadow_classifiers import (
 )
 from agent_efficiency_dashboard.analysis.shadow_candidate_inputs import (
     cli_error_items,
+    collected_change_records,
     dup_conflict_items,
     load_sessions,
     memory_decay_items,
@@ -697,12 +698,13 @@ def _run(args: argparse.Namespace) -> int:
                 paths=list(args.transcript) or None,
                 project=args.project,
             )
+            collected = collected_change_records(history, config, project=args.project)
             for name, items in (
                 ("aed_semantic_thrash", semantic_thrash_items(sessions)),
                 ("aed_skill_relevance", skill_relevance_items(sessions, skill_summaries_from_config(config))),
                 ("aed_cli_error_quality", cli_error_items(sessions)),
-                ("aed_rework_attribution", rework_items(sessions)),
-                ("aed_task_complexity", task_complexity_items(sessions)),
+                ("aed_rework_attribution", rework_items(sessions, collected)),
+                ("aed_task_complexity", task_complexity_items(sessions, collected)),
             ):
                 hint = run_candidate_shadow(
                     classifier=name,
