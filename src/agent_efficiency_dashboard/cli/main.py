@@ -137,6 +137,27 @@ REPORT_FORMATS = ("markdown", "md", "mermaid", "markdown-mermaid", "json")
 RENDER_FORMATS = ("mermaid", "markdown-mermaid", "markdown", "md", "json")
 
 
+KNOWN_FORMATS = frozenset(TEXT_FORMATS + REPORT_FORMATS + RENDER_FORMATS)
+
+
+class _AcceptedFormats:
+    """--format choices that accept every known format but list only this subcommand's.
+
+    argparse builds the invalid-choice message and help from iteration, and tests
+    membership with `in`, so a known format another subcommand supports passes
+    argparse and is judged later, while unknown values fail exactly as before.
+    """
+
+    def __init__(self, shown: tuple[str, ...]) -> None:
+        self._shown = tuple(shown)
+
+    def __iter__(self):
+        return iter(self._shown)
+
+    def __contains__(self, value: object) -> bool:
+        return value in self._shown or value in KNOWN_FORMATS
+
+
 def _add_output_format_flags(
     p: argparse.ArgumentParser,
     *,
@@ -152,19 +173,96 @@ def _add_output_format_flags(
         fmt_help = fmt_help[0].upper() + fmt_help[1:]
         md_help = md_help[0].upper() + md_help[1:]
         json_help = json_help[0].upper() + json_help[1:]
-    p.add_argument("--format", default=default, choices=choices, help=fmt_help)
+    # default None marks "--format not given" so conflicting format flags can be detected.
+    # choices are not enforced by argparse: a value this subcommand does not support
+    # (for example mermaid on a text-only subcommand) must still reach the conflict
+    # check, so _check_output_format validates choices after conflicts are reported.
+    # every known format is accepted here so argparse still rejects unknown values at
+    # its usual point; _check_output_format rejects known values outside choices.
+    p.add_argument(
+        "--format",
+        default=None,
+        choices=_AcceptedFormats(choices),  # type: ignore[arg-type]
+        metavar="{" + ",".join(choices) + "}",
+        help=fmt_help,
+    )
     p.add_argument("--md", action="store_true", help=md_help)
     p.add_argument("--json", action="store_true", help=json_help)
+    p.set_defaults(format_default=default, format_choices=tuple(choices))
+
+
+def _normalize_format(fmt: str) -> str:
+    return "markdown" if fmt == "md" else fmt
+
+
+
+
+def _invalid_format_choice(command: str, fmt: str, choices: tuple[str, ...]) -> CliError:
+    """same JSON usage error argparse raised for an unsupported --format value."""
+    listed = ", ".join(str(c) for c in choices)
+    suggestion = closest_match(fmt, list(choices))
+    if command in EXAMPLES:
+        example = EXAMPLES[command].splitlines()[1].strip()
+    else:
+        example = "aed brief --help"
+    return CliError(
+        f"argument --format: invalid choice: {fmt!r} (choose from {listed})",
+        valid_options=tuple(choices),
+        suggestion=suggestion if suggestion != fmt else "",
+        example=example,
+        command=command,
+        code=2,
+    )
+
+
+def _check_output_format(args: Any) -> None:
+    """report conflicting format flags before rejecting an unsupported --format value.
+
+    argparse no longer enforces --format choices, so a known format this subcommand
+    does not support (mermaid on a text-only subcommand) is checked here, after the
+    conflict check. An unknown value stays an invalid choice even with --md or --json.
+    """
+    choices = getattr(args, "format_choices", None)
+    if choices is None:
+        return
+    command = getattr(args, "command", "") or ""
+    fmt = getattr(args, "format", None)
+    if fmt is not None and fmt not in choices and fmt not in KNOWN_FORMATS:
+        raise _invalid_format_choice(command, fmt, choices)
+    _output_format(args)
+    if fmt is not None and fmt not in choices:
+        raise _invalid_format_choice(command, fmt, choices)
 
 
 def _output_format(args: Any) -> str:
-    """resolve the output format: --json wins, then --md, then --format (md means markdown)."""
-    if getattr(args, "json", False):
-        return "json"
+    """resolve the output format from --format, --md and --json (md means markdown).
+
+    Flags that agree (for example --format json --json) are fine. Flags that name
+    different formats are a usage error (exit 2) instead of a silent precedence pick.
+    With no format flag, the subcommand default applies.
+    """
+    requested: list[tuple[str, str]] = []
+    fmt = getattr(args, "format", None)
+    if fmt is not None:
+        requested.append((f"--format {fmt}", _normalize_format(fmt)))
     if getattr(args, "md", False):
-        return "markdown"
-    fmt = getattr(args, "format", "markdown")
-    return "markdown" if fmt == "md" else fmt
+        requested.append(("--md", "markdown"))
+    if getattr(args, "json", False):
+        requested.append(("--json", "json"))
+    if len({name for _flag, name in requested}) > 1:
+        given = " ".join(flag for flag, _name in requested)
+        command = getattr(args, "command", "") or ""
+        prefix = f"aed {command}" if command else "aed"
+        raise CliError(
+            f"conflicting output format flags: {given}; pass only one of --format, --md, --json",
+            valid_options=("--format", "--md", "--json"),
+            suggestion=requested[-1][0],
+            example=f"{prefix} {requested[-1][0]}",
+            command=command,
+        )
+    if requested:
+        return requested[0][1]
+    return _normalize_format(getattr(args, "format_default", "markdown"))
 
 
 def _add_common_flags(p: argparse.ArgumentParser) -> None:
@@ -665,10 +763,80 @@ def _run(args: argparse.Namespace) -> int:
     raise CliError(f"unknown command: {args.command}", valid_options=COMMANDS)
 
 
+def _reject_unsupported_format_in(
+    parser: argparse.ArgumentParser, tokens: list[str], exc: CliError
+) -> None:
+    """when another parse error fired, still reject an unsupported --format first.
+
+    argparse used to reject a bad --format choice while reading options, before it
+    reported unrecognized arguments. If the early parse failed for another reason
+    and the tokens name a known format the subcommand does not support, report the
+    invalid choice instead, matching the old order.
+    """
+    if "invalid choice" in exc.message or not tokens or tokens[0] not in COMMANDS:
+        raise exc
+    sub = None
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            sub = action.choices.get(tokens[0])
+    if sub is None:
+        raise exc
+    fmt_action = next((a for a in sub._actions if "--format" in a.option_strings), None)
+    if fmt_action is None:
+        raise exc
+    choices = tuple(sub.get_default("format_choices") or ())
+    values: list[str] = []
+    for i, tok in enumerate(tokens):
+        if tok == "--format" and i + 1 < len(tokens):
+            values.append(tokens[i + 1])
+        elif tok.startswith("--format="):
+            values.append(tok.split("=", 1)[1])
+    for value in values:
+        if value in KNOWN_FORMATS and value not in choices:
+            raise _invalid_format_choice(tokens[0], value, choices)
+    raise exc
+
+
+def _check_output_format_early(parser: argparse.ArgumentParser, argv: list[str] | None) -> None:
+    """run the format checks where argparse used to reject --format choices.
+
+    argparse reports a bad choice while reading options, before it reports a missing
+    required option (for example mark without --label). Parsing once with required
+    options relaxed keeps that order; the real parse below still reports them.
+    Help and version requests exit during parsing, so they skip this pass.
+    """
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    if any(tok in ("-h", "--help", "--version") for tok in tokens):
+        return
+    # only a format this subcommand may not support needs the early pass; every other
+    # format error keeps its old place after argparse finishes.
+    if not any(tok in ("mermaid", "markdown-mermaid") or tok.endswith(("=mermaid", "=markdown-mermaid")) for tok in tokens):
+        return
+    relaxed = []
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for sub in action.choices.values():
+                relaxed.extend(a for a in sub._actions if a.required)
+        elif action.required:
+            relaxed.append(action)
+    for action in relaxed:
+        action.required = False
+    try:
+        args = parser.parse_args(tokens)
+    except CliError as exc:
+        _reject_unsupported_format_in(parser, tokens, exc)
+        return
+    finally:
+        for action in relaxed:
+            action.required = True
+    _check_output_format(args)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     command = ""
     try:
+        _check_output_format_early(parser, argv)
         args = parser.parse_args(argv)
         command = args.command or ""
         return _run(args)

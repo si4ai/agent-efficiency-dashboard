@@ -249,8 +249,10 @@ Precedence: CLI flags > environment (`$AED_CONFIG`, `$AED_DATA_DIR`) > `aed.toml
 Every subcommand accepts the same output format flags: `--format md|markdown|json`
 (plus `mermaid` and `markdown-mermaid` on `render`, `sessions`, and
 `priors-review`), with `--md` and `--json` as shorthands. `md` is an alias for
-`markdown`. When more than one is given, `--json` wins, then `--md`, then
-`--format`. Defaults are unchanged: compact markdown or text everywhere except
+`markdown`. Repeating the same format is fine (for example
+`--format json --json`), but flags that name different formats (for example
+`--md --json` or `--format json --md`) exit 2 with a JSON usage error instead of
+picking one silently. Defaults are unchanged: compact markdown or text everywhere except
 `render`, which still defaults to `mermaid`. `aed init --json` prints `view`,
 `data_dir`, `config_path`, `config_written`, and `message`; `aed export --json`
 still writes the payload file and prints `view`, `path`, and the `payload`
@@ -374,7 +376,7 @@ aed sessions --classifier-mode shadow --shadow-log ./shadow/aed_turn_steering.js
 
 `aed_priors_triage` scores prior statements from `aed priors-review`. `aed_turn_steering` scores user turns from the transcripts read by `aed sessions`. Both are recall-biased pre-filters: a missed candidate costs an unreviewed item, and a false positive costs one extra review line. while they stay in shadow, prefer false positives over false negatives.
 
-Scoring the pinned embedding models needs optional `sentence-transformers` (the `hybrid-classifier` sentence-transformers extra). If that dependency is missing, the command prints a hint on stderr and leaves the status-quo output unchanged. `hybrid-classifier` is not a runtime dependency of `aed`.
+Scoring the pinned embedding models needs optional `sentence-transformers` (the `hybrid-classifier` sentence-transformers extra). If that dependency is missing, the command prints a hint on stderr and leaves the status-quo output unchanged. `aed_turn_steering` is an ensemble of a dense `bge_base` member and a stdlib `hash_champ` member: when the dense encoder is missing or its weights are not cached locally, it falls back to scoring with `hash_champ` alone (same locked threshold), writes those rows, and prints a stderr hint saying the rows are a fallback. `aed_priors_triage` has no stdlib member, so it writes no rows and prints the hint. When a shadow classifier has 0 items to score, it prints a stderr hint and writes no empty log. `hybrid-classifier` is not a runtime dependency of `aed`.
 
 Shadow mode also scores the ready office card #1665 candidate classifiers. They write
 separate logs under `<data-dir>/shadow/<classifier>.jsonl` and never change output:
@@ -396,3 +398,33 @@ uses its balanced profile because its recall profile flags most errors, and
 `aed_task_complexity` has no recall profile. `aed_proxy_vs_outcome` is not bundled
 because its training is paused for a data gap. dense-encoder candidates print a
 hint and skip their log when optional `sentence-transformers` is missing.
+
+## Classifiers
+
+Every classifier bundled in `aed` is a shadow candidate. None is live: no classifier
+changes a finding, a session diagnostic, or any other `aed` output. Shadow scoring
+runs only when a command is called with `--classifier-mode shadow` (default `off`).
+
+| classifier | mode | artifact | encoder | runs in | shadow log |
+| --- | --- | --- | --- | --- | --- |
+| `aed_priors_triage` | shadow | `v0001` (cycle 2, bge-small head) | bge-small-en-v1.5 | `aed priors-review --classifier-mode shadow` | `--shadow-log PATH`, default `<data-dir>/shadow/aed_priors_triage.jsonl` |
+| `aed_turn_steering` | shadow | `v0001` (cycle 3, 0.5/0.5 bge-base + hash ensemble, locked threshold 0.25495) | bge-base-en-v1.5 + hash projection | `aed sessions --classifier-mode shadow` | `--shadow-log PATH`, default `<data-dir>/shadow/aed_turn_steering.jsonl` |
+| `aed_priors_dup_conflict` | shadow | `v0001` | hash projection | `aed priors-review --classifier-mode shadow` | `<data-dir>/shadow/aed_priors_dup_conflict.jsonl` |
+| `aed_memory_decay` | shadow | `v0001` | bge-base-en-v1.5 | `aed priors-review --classifier-mode shadow` | `<data-dir>/shadow/aed_memory_decay.jsonl` |
+| `aed_semantic_thrash` | shadow | `v0001` | hash projection | `aed sessions --classifier-mode shadow` | `<data-dir>/shadow/aed_semantic_thrash.jsonl` |
+| `aed_skill_relevance` | shadow | `v0001` | hash projection | `aed sessions --classifier-mode shadow` | `<data-dir>/shadow/aed_skill_relevance.jsonl` |
+| `aed_cli_error_quality` | shadow | `v0001` | bge-small-en-v1.5 | `aed sessions --classifier-mode shadow` | `<data-dir>/shadow/aed_cli_error_quality.jsonl` |
+| `aed_rework_attribution` | shadow | `v0001` | hash projection | `aed sessions --classifier-mode shadow` | `<data-dir>/shadow/aed_rework_attribution.jsonl` |
+| `aed_task_complexity` | shadow | `v0001` | hash projection | `aed sessions --classifier-mode shadow` | `<data-dir>/shadow/aed_task_complexity.jsonl` |
+
+`<data-dir>` is `--data-dir`, else `$AED_DATA_DIR`, else `.aed-data`. Artifacts are
+compact JSON heads under `src/agent_efficiency_dashboard/models/<classifier>/v0001/`;
+embedding weights are not bundled. A dense encoder loads lazily from the local
+hugging face cache only (`local_files_only`), so shadow scoring never downloads
+weights. When `sentence-transformers` or the cached weights are missing, `aed`
+prints a hint on stderr and leaves
+stdout and the exit code unchanged. For dense classifiers with no stdlib member
+(`aed_priors_triage`, `aed_memory_decay`, `aed_cli_error_quality`) it writes no
+shadow rows; `aed_turn_steering` instead falls back to its stdlib `hash_champ`
+member and writes those rows, and the hint says the rows are a fallback. `aed_proxy_vs_outcome` is not bundled because
+its training is paused for a data gap.

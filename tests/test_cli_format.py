@@ -135,12 +135,71 @@ def test_render_json_shorthand_matches_format_json(tmp_path: Path, capsys) -> No
     assert set(short) == set(full)
 
 
-def test_md_shorthand_overrides_mermaid_and_json_wins_over_md(tmp_path: Path, capsys) -> None:
+def test_md_shorthand_selects_markdown_on_mermaid_default(tmp_path: Path, capsys) -> None:
     data = _setup(tmp_path, capsys)
-    out = _run(["sessions", "--data-dir", data, "--format", "mermaid", "--md"], capsys)
+    out = _run(["sessions", "--data-dir", data, "--md"], capsys)
     assert MERMAID_FENCE not in out
-    as_json = json.loads(_run(["brief", "--data-dir", data, "--md", "--json"], capsys))
+    as_json = json.loads(_run(["brief", "--data-dir", data, "--json"], capsys))
     assert as_json["view"] == "brief"
+
+
+CONFLICTS = (
+    ["--md", "--json"],
+    ["--json", "--md"],
+    ["--format", "md", "--json"],
+    ["--format", "markdown", "--json"],
+    ["--format", "json", "--md"],
+    ["--json", "--format", "md"],
+)
+CONSISTENT = (
+    ["--format", "json", "--json"],
+    ["--json", "--format", "json"],
+    ["--md", "--format", "markdown"],
+    ["--format", "md", "--md"],
+    ["--md"],
+    ["--json"],
+    ["--format", "md"],
+    [],
+)
+
+
+@pytest.mark.parametrize("cmd", COMMANDS)
+@pytest.mark.parametrize("flags", CONFLICTS)
+def test_conflicting_format_flags_exit_2_with_self_correcting_error(
+    cmd: str, flags: list[str], tmp_path: Path, capsys
+) -> None:
+    data = _setup(tmp_path, capsys)
+    assert main(_argv(cmd, data, flags)) == 2, (cmd, flags)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    err = json.loads(captured.err)
+    assert "conflicting output format flags" in err["error"]
+    assert "pass only one of --format, --md, --json" in err["error"]
+    assert err["example"].startswith(f"aed {cmd} ")
+
+
+@pytest.mark.parametrize("cmd", COMMANDS)
+@pytest.mark.parametrize("flags", CONSISTENT)
+def test_consistent_or_single_format_flags_stay_valid(cmd: str, flags: list[str], tmp_path: Path, capsys) -> None:
+    data = _setup(tmp_path, capsys)
+    assert main(_argv(cmd, data, flags)) == 0, (cmd, flags)
+    out = capsys.readouterr().out
+    if "--json" in flags or flags[-2:] == ["--format", "json"]:
+        assert json.loads(out)["view"] == cmd
+
+
+@pytest.mark.parametrize("cmd", ("render", "sessions", "priors-review"))
+@pytest.mark.parametrize("flags", (["--md", "--format", "mermaid"], ["--json", "--format", "mermaid"], ["--format", "markdown-mermaid", "--md"]))
+def test_mermaid_conflicts_with_md_or_json(cmd: str, flags: list[str], tmp_path: Path, capsys) -> None:
+    data = _setup(tmp_path, capsys)
+    assert main(_argv(cmd, data, flags)) == 2
+    assert "conflicting output format flags" in json.loads(capsys.readouterr().err)["error"]
+
+
+@pytest.mark.parametrize("cmd", ("render", "sessions", "priors-review"))
+def test_mermaid_alone_stays_valid(cmd: str, tmp_path: Path, capsys) -> None:
+    data = _setup(tmp_path, capsys)
+    assert main(_argv(cmd, data, ["--format", "mermaid"])) == 0
 
 
 TEXT_ONLY = ("init", "export", "refresh", "mark", "brief", "diff", "drags", "entities")
@@ -152,3 +211,53 @@ def test_bad_format_on_text_commands_lists_choices(cmd: str, tmp_path: Path, cap
     assert main(_argv(cmd, data, ["--format", "bogus"])) == 2
     err = json.loads(capsys.readouterr().err)
     assert err["valid_options"] == ["markdown", "md", "json"]
+
+
+NON_MERMAID = ("init", "export", "refresh", "mark", "brief", "diff", "drags", "entities")
+
+
+@pytest.mark.parametrize("cmd", NON_MERMAID)
+@pytest.mark.parametrize(
+    "flags",
+    (
+        ["--md", "--format", "mermaid"],
+        ["--json", "--format", "mermaid"],
+        ["--format", "mermaid", "--md"],
+        ["--format=mermaid", "--json"],
+        ["--md", "--format", "markdown-mermaid"],
+    ),
+)
+def test_mermaid_conflict_on_non_mermaid_commands_reports_conflict(
+    cmd: str, flags: list[str], tmp_path: Path, capsys
+) -> None:
+    data = _setup(tmp_path, capsys)
+    assert main(_argv(cmd, data, flags)) == 2, (cmd, flags)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    err = json.loads(captured.err)
+    assert "conflicting output format flags" in err["error"]
+    assert "pass only one of --format, --md, --json" in err["error"]
+    assert err["example"].startswith(f"aed {cmd} ")
+
+
+@pytest.mark.parametrize("cmd", NON_MERMAID)
+@pytest.mark.parametrize("value", ("mermaid", "markdown-mermaid"))
+def test_mermaid_alone_on_non_mermaid_commands_stays_invalid_choice(
+    cmd: str, value: str, tmp_path: Path, capsys
+) -> None:
+    data = _setup(tmp_path, capsys)
+    assert main(_argv(cmd, data, ["--format", value])) == 2
+    err = json.loads(capsys.readouterr().err)
+    assert f"invalid choice: '{value}'" in err["error"]
+    assert err["valid_options"] == ["markdown", "md", "json"]
+
+
+@pytest.mark.parametrize("cmd", NON_MERMAID)
+@pytest.mark.parametrize("flags", (["--format", "bogus", "--md"], ["--json", "--format", "bogus"]))
+def test_unknown_format_with_shorthand_stays_invalid_choice(
+    cmd: str, flags: list[str], tmp_path: Path, capsys
+) -> None:
+    data = _setup(tmp_path, capsys)
+    assert main(_argv(cmd, data, flags)) == 2
+    err = json.loads(capsys.readouterr().err)
+    assert "invalid choice: 'bogus'" in err["error"]
