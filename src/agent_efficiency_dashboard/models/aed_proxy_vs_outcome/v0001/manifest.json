@@ -1,0 +1,42 @@
+{
+  "allow_judge": false,
+  "calibration": "platt",
+  "calibration_fit": "val",
+  "classifier": "aed_proxy_vs_outcome",
+  "cycle": "cycle_2_gpu",
+  "encoder": {
+    "device": "cuda",
+    "dims": 384,
+    "dtype": "float32",
+    "encoder_id": "bge-small-en-v1.5",
+    "model_name": "BAAI/bge-small-en-v1.5",
+    "revision": "main",
+    "type": "sentence_transformer"
+  },
+  "files": {
+    "calibrator.json": "a07a9dcc30a4f79ce980ead6e0d35830aaa5126838f8cbbeb3490625539088dd",
+    "head.json": "260b7a91f609506e321c6793a42641dc51efe6d7bdc4a0455acf5ba5cc0b5225",
+    "profiles.json": "b24f0e534eb47c809138c253c5676cffbbf403a969b7ab7b567e64fc138430e5"
+  },
+  "head": {
+    "epochs": 40,
+    "l2": 0.01,
+    "learning_rate": 0.05,
+    "type": "linear_logistic"
+  },
+  "head_type": "linear_logistic",
+  "labels": [
+    "proxy_rule"
+  ],
+  "manifest_sha256": "8bfd6f7db455a5169a35d0d32ac6686d1a51d2c82fb47d32537333a303c435fc",
+  "operating_profile": "recall",
+  "profiles": [
+    "balanced",
+    "precision",
+    "recall"
+  ],
+  "status": "candidate",
+  "task": "binary",
+  "trial_id": "grid-r0-t008-a3fbc2",
+  "version": "v0001"
+}

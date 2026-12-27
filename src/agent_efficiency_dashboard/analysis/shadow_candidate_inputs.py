@@ -24,6 +24,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from agent_efficiency_dashboard.analysis.shadow_candidates import proxy_status_quo
 from agent_efficiency_dashboard.analysis.shadow_classifiers import (
     ShadowItem,
     _content_text,
@@ -1101,4 +1102,17 @@ def memory_decay_items(statements: list[dict[str, Any]]) -> list[ShadowItem]:
             continue
         seen.add(text)
         items.append(ShadowItem(text=text, status_quo_decision="kept"))
+    return items
+
+
+def proxy_vs_outcome_items(statements: list[dict[str, Any]]) -> list[ShadowItem]:
+    """one item per distinct prior statement; status quo is the frozen keyword rule."""
+    items: list[ShadowItem] = []
+    seen: set[str] = set()
+    for st in statements:
+        text = _statement_text(st)
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        items.append(ShadowItem(text=text, status_quo_decision=proxy_status_quo(text)))
     return items

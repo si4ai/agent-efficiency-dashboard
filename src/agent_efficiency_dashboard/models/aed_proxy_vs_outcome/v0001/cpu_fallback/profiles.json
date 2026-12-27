@@ -1,0 +1,41 @@
+{
+  "balanced": {
+    "class_bands": {},
+    "default_band": {
+      "high": 0.65,
+      "low": 0.4,
+      "source": "config"
+    },
+    "gray_fallback": "undecided",
+    "name": "balanced",
+    "preferred_error": "equal",
+    "preset": "balanced",
+    "rationale": "balanced operating point for proxy-rule detection."
+  },
+  "precision": {
+    "class_bands": {},
+    "default_band": {
+      "high": 0.8,
+      "low": 0.55,
+      "source": "config"
+    },
+    "gray_fallback": "reject",
+    "name": "precision",
+    "preferred_error": "false_negative",
+    "preset": "precision",
+    "rationale": "precision-biased proxy-rule detection."
+  },
+  "recall": {
+    "class_bands": {},
+    "default_band": {
+      "high": 0.55,
+      "low": 0.3,
+      "source": "config"
+    },
+    "gray_fallback": "accept",
+    "name": "recall",
+    "preferred_error": "false_positive",
+    "preset": "recall",
+    "rationale": "recall-biased pre-LLM filter: flag proxy_rule candidates, gray falls back to accept."
+  }
+}

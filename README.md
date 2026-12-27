@@ -414,9 +414,21 @@ These candidates are pre-review filters: a false positive costs one extra review
 line, and a false negative hides an item from review, so recall-biased profiles
 prefer false positives while the candidate stays in shadow. `aed_cli_error_quality`
 uses its balanced profile because its recall profile flags most errors, and
-`aed_task_complexity` has no recall profile. `aed_proxy_vs_outcome` is not bundled
-because its training is paused for a data gap. dense-encoder candidates print a
+`aed_task_complexity` has no recall profile. dense-encoder candidates print a
 hint and skip their log when optional `sentence-transformers` is missing.
+
+`aed_proxy_vs_outcome` (office cards #1665 and #1686) scores each distinct prior,
+persona, memory, or skill statement from `aed priors-review --classifier-mode shadow`
+as `proxy_rule` or `outcome_rule` and logs to `<data-dir>/shadow/aed_proxy_vs_outcome.jsonl`.
+It bundles two artifacts under `models/aed_proxy_vs_outcome/v0001/`: the cycle 2
+GPU champion (`bge-small-en-v1.5` head with platt calibration, held-out micro-F1 0.75)
+at the top level, and the cycle 1 zero-dependency CPU fallback (`hash-proj-v1` 128d,
+held-out micro-F1 0.588) in `cpu_fallback/`. The champion scores when optional
+`sentence-transformers` and the cached `bge-small-en-v1.5` weights load. Otherwise
+`aed` scores with `cpu_fallback/`, writes those rows, and prints a stderr hint that
+the rows are a CPU fallback. `status_quo_decision` is the frozen cycle 1 keyword
+rule (held-out micro-F1 0.50). It is a recall-biased pre-filter: prefer false
+positives over false negatives while it stays in shadow.
 
 ### shadow inputs from transcripts and collected history
 
@@ -469,6 +481,7 @@ runs only when a command is called with `--classifier-mode shadow` (default `off
 | `aed_cli_error_quality` | shadow | `v0001` | bge-small-en-v1.5 | `aed sessions --classifier-mode shadow` | `<data-dir>/shadow/aed_cli_error_quality.jsonl` |
 | `aed_rework_attribution` | shadow | `v0001` | hash projection | `aed sessions --classifier-mode shadow` | `<data-dir>/shadow/aed_rework_attribution.jsonl` |
 | `aed_task_complexity` | shadow | `v0001` | hash projection | `aed sessions --classifier-mode shadow` | `<data-dir>/shadow/aed_task_complexity.jsonl` |
+| `aed_proxy_vs_outcome` | shadow | `v0001` (cycle 2 GPU champion; cycle 1 CPU fallback in `cpu_fallback/`) | bge-small-en-v1.5, or hash projection when `sentence-transformers` is unavailable | `aed priors-review --classifier-mode shadow` | `<data-dir>/shadow/aed_proxy_vs_outcome.jsonl` |
 
 `<data-dir>` is `--data-dir`, else `$AED_DATA_DIR`, else `.aed-data`. Artifacts are
 compact JSON heads under `src/agent_efficiency_dashboard/models/<classifier>/v0001/`;
@@ -479,5 +492,6 @@ prints a hint on stderr and leaves
 stdout and the exit code unchanged. For dense classifiers with no stdlib member
 (`aed_priors_triage`, `aed_memory_decay`, `aed_cli_error_quality`) it writes no
 shadow rows; `aed_turn_steering` instead falls back to its stdlib `hash_champ`
-member and writes those rows, and the hint says the rows are a fallback. `aed_proxy_vs_outcome` is not bundled because
-its training is paused for a data gap.
+member and writes those rows, and the hint says the rows are a fallback.
+`aed_proxy_vs_outcome` falls back to its bundled `cpu_fallback/` hash-projection
+artifact and writes those rows, and the hint says the rows are a CPU fallback.
