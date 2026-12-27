@@ -219,6 +219,9 @@ aed --help
 ```
 
 Python >= 3.10, standard library only (plus `tomli` on Python 3.10).
+Dense shadow classifiers additionally need the optional `shadow` extra
+(`uv tool install "agent-efficiency-dashboard[shadow]"` or `pip install "agent-efficiency-dashboard[shadow]"`);
+see [shadow classifier rollout](#shadow-classifier-rollout).
 License: Apache-2.0.
 
 ## quick start
@@ -392,7 +395,7 @@ aed sessions --classifier-mode shadow --shadow-log ./shadow/aed_turn_steering.js
 
 `aed_priors_triage` scores prior statements from `aed priors-review`. `aed_turn_steering` scores user turns from the transcripts read by `aed sessions`. Both are recall-biased pre-filters: a missed candidate costs an unreviewed item, and a false positive costs one extra review line. while they stay in shadow, prefer false positives over false negatives.
 
-Scoring the pinned embedding models needs optional `sentence-transformers` (the `hybrid-classifier` sentence-transformers extra). If that dependency is missing, the command prints a hint on stderr and leaves the status-quo output unchanged. `aed_turn_steering` is an ensemble of a dense `bge_base` member and a stdlib `hash_champ` member: when the dense encoder is missing or its weights are not cached locally, it falls back to scoring with `hash_champ` alone (same locked threshold), writes those rows, and prints a stderr hint saying the rows are a fallback. `aed_priors_triage` has no stdlib member, so it writes no rows and prints the hint. When a shadow classifier has 0 items to score, it prints a stderr hint and writes no empty log. `hybrid-classifier` is not a runtime dependency of `aed`.
+Scoring the pinned embedding models needs optional `sentence-transformers`, provided by the `shadow` extra: `uv tool install "agent-efficiency-dashboard[shadow]"` (or `pip install "agent-efficiency-dashboard[shadow]"`). The extra pins `sentence-transformers>=3.0` and `torch>=2.1`, the same pins as the `hybrid-classifier` sentence-transformers extra. If that dependency is missing, the command prints a hint on stderr and leaves the status-quo output unchanged. `aed_turn_steering` is an ensemble of a dense `bge_base` member and a stdlib `hash_champ` member: when the dense encoder is missing or its weights are not cached locally, it falls back to scoring with `hash_champ` alone (same locked threshold), writes those rows, and prints a stderr hint saying the rows are a fallback. `aed_priors_triage` has no stdlib member, so it writes no rows and prints the hint. When a shadow classifier has 0 items to score, it prints a stderr hint and writes no empty log. `hybrid-classifier` is not a runtime dependency of `aed`.
 
 Shadow mode also scores the ready office card #1665 candidate classifiers. They write
 separate logs under `<data-dir>/shadow/<classifier>.jsonl` and never change output:
@@ -404,8 +407,8 @@ separate logs under `<data-dir>/shadow/<classifier>.jsonl` and never change outp
 | `aed_semantic_thrash` | `aed sessions` | 5-step work windows from transcripts | hash projection | recall | false positive |
 | `aed_skill_relevance` | `aed sessions` | skill loads with the preceding user prompt | hash projection | recall | false positive |
 | `aed_cli_error_quality` | `aed sessions` | failed tool results | bge-small-en-v1.5 | balanced | equal |
-| `aed_rework_attribution` | `aed sessions` | transcript records that carry `subject` and `files` | hash projection | recall | false positive |
-| `aed_task_complexity` | `aed sessions` | transcript records that carry `subject` and `files` | hash projection | balanced | equal |
+| `aed_rework_attribution` | `aed sessions` | transcript records that carry `subject` and `files`, plus commit or PR titles in collected history | hash projection | recall | false positive |
+| `aed_task_complexity` | `aed sessions` | transcript records that carry `subject` and `files`, plus commit or PR titles in collected history | hash projection | balanced | equal |
 
 These candidates are pre-review filters: a false positive costs one extra review
 line, and a false negative hides an item from review, so recall-biased profiles
@@ -414,6 +417,40 @@ uses its balanced profile because its recall profile flags most errors, and
 `aed_task_complexity` has no recall profile. `aed_proxy_vs_outcome` is not bundled
 because its training is paused for a data gap. dense-encoder candidates print a
 hint and skip their log when optional `sentence-transformers` is missing.
+
+### shadow inputs from transcripts and collected history
+
+`aed_rework_attribution` and `aed_task_complexity` read transcript records that
+carry `subject` (or `commit_subject`) and `files`. When transcripts do not embed
+commit or PR text, they also read commit or PR titles that `aed refresh` stored in
+`<data-dir>/history.jsonl`: any history point whose `dims` include `title`,
+`subject`, or `commit_subject` (for example a `gh pr list --json ...,title`
+collector). Each collected item is scored once. The repo is `dims.repo`, else the
+collector's configured `project`. Collected PR titles carry no file list or body
+unless the collector stores `files` or `body` in `dims`, so those parts use the
+builders' `none` or absent form. A collected record whose repo and subject match a
+transcript-embedded record is not scored twice. Run `aed refresh` first so history
+holds the collected titles.
+
+`aed_turn_steering` needs the user turn text. It reads `content`, `text`, or
+`message.content` on records whose `role` is `user` or `human` (or whose type is
+`user`), and the compact keys `txt` or `msg` when those hold the turn text.
+
+`aed_cli_error_quality` needs the failed result text and, for shell tools, the
+command. A result is failed when it has a non-zero exit code, `is_error: true`, a
+`failure` or `error` payload, or a failure flag (`error`, `failed`, `failure`,
+`traceback`, `shell_nonzero`, `rejected`, `spawnerror`). The error text is read
+from `result`, `content`, `output`, `text`, or the compact keys `err`, `error`,
+or `stderr`, and must be at least 8 characters. The command comes from the
+matching tool use (`input`, `args`, `arguments`, or `cmd`).
+
+Compact transcript exports that keep only lengths (for example records with only
+`p`, `k`, `n`, `role`, `len`, `cmd`, `exit`, and `flags`) have no user turn text
+and no error text. On those exports `aed_turn_steering` and
+`aed_cli_error_quality` score 0 items and print the 0-item hint. To score them,
+the exporter must keep the turn text on user records and the failure text on
+failed results. Lengths, flags, and exit codes are not substitutes for that text,
+because both classifiers were trained on the text itself.
 
 ## Classifiers
 

@@ -101,6 +101,17 @@ def _sessions_fixture(tmp_path: Path) -> Path:
     return transcript
 
 
+def _stable_output(text: str) -> object:
+    """parse JSON output with generated_at normalized; priors-review stamps the wall clock."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return text
+    if isinstance(data, dict) and "generated_at" in data:
+        data["generated_at"] = "<normalized>"
+    return data
+
+
 def test_default_priors_review_and_sessions_unchanged(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     cfg, data_dir = _priors_fixture(tmp_path)
     rc = main(["priors-review", "--config", str(cfg), "--data-dir", str(data_dir), "--json"])
@@ -170,7 +181,7 @@ def test_shadow_mode_writes_rows_without_changing_output(
     ])
     assert rc == 0
     shadowed = capsys.readouterr()
-    assert shadowed.out == baseline
+    assert _stable_output(shadowed.out) == _stable_output(baseline)
     rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line]
     assert rows
     for row in rows:
@@ -200,7 +211,7 @@ def test_shadow_mode_writes_rows_without_changing_output(
     ])
     assert rc == 0
     shadowed_sessions = capsys.readouterr()
-    assert shadowed_sessions.out == base_sessions
+    assert _stable_output(shadowed_sessions.out) == _stable_output(base_sessions)
     turn_rows = [json.loads(line) for line in turn_log.read_text(encoding="utf-8").splitlines() if line]
     assert len(turn_rows) == 2
     for row in turn_rows:
@@ -235,8 +246,8 @@ def test_missing_encoder_prints_hint_and_keeps_output(
     ])
     assert rc == 0
     captured = capsys.readouterr()
-    assert captured.out == baseline
-    assert "hybrid-classifier" in captured.err
+    assert _stable_output(captured.out) == _stable_output(baseline)
+    assert "agent-efficiency-dashboard[shadow]" in captured.err
     assert "status-quo output is unchanged" in captured.err
     assert not log_path.exists()
 
@@ -259,8 +270,8 @@ def test_missing_encoder_prints_hint_and_keeps_output(
     ])
     assert rc == 0
     captured = capsys.readouterr()
-    assert captured.out == base_sessions
-    assert "hybrid-classifier" in captured.err
+    assert _stable_output(captured.out) == _stable_output(base_sessions)
+    assert "agent-efficiency-dashboard[shadow]" in captured.err
     # aed_turn_steering falls back to its stdlib hash_champ member and says so.
     assert "hash_champ" in captured.err
     assert "status-quo output is unchanged" in captured.err
@@ -389,7 +400,7 @@ def test_sessions_shadow_fallback_writes_rows_and_hints_on_stderr(
     ])
     assert rc == 0
     captured = capsys.readouterr()
-    assert captured.out == baseline
+    assert _stable_output(captured.out) == _stable_output(baseline)
     assert "dense encoder unavailable" in captured.err
     assert "hash_champ" in captured.err
     rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line]
@@ -455,3 +466,40 @@ def test_sessions_shadow_without_user_turns_hints_zero_items(
     json.loads(captured.out)
     assert "aed_turn_steering scored 0 items" in captured.err
     assert not (data_dir / "shadow" / "aed_turn_steering.jsonl").exists()
+
+
+def test_turn_steering_fallback_confidence_is_exact_hash_champ_probability(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """pin the fallback confidence to the hash_champ probability itself.
+
+    A mutant that scales the fallback p_corr by the ensemble weight (w_hash=0.5)
+    keeps the label logic plausible but changes the confidence, so the exact
+    value is asserted, and the weighted value is asserted to differ.
+    """
+    monkeypatch.setattr(shadow, "encode_with_sentence_transformer", _boom_model_encoder)
+    items = [
+        shadow.ShadowItem(text="USER: please start the review", status_quo_decision="unclassified"),
+        shadow.ShadowItem(text="USER: no, that is wrong, use the other file", status_quo_decision="unclassified"),
+        shadow.ShadowItem(text="USER: thanks, ship it", status_quo_decision="unclassified"),
+    ]
+    rows, hint = shadow.score_turn_steering_with_fallback(items)
+    assert hint is not None and "hash_champ" in hint
+
+    base = shadow.bundled_version_dir("aed_turn_steering")
+    head = shadow.load_linear_head(base / "members" / "hash_champ" / "head.json")
+    ensemble = json.loads((base / "ensemble.json").read_text(encoding="utf-8"))
+    threshold = float(ensemble["threshold"]["locked"])
+    w_hash = float(ensemble["ensemble"]["weights"]["hash_champ"])
+    vectors = shadow.hash_projection([item.text for item in items], dims=int(head["dims"]))
+    assert len(rows) == len(items)
+    differs_from_weighted = 0
+    for row, vec in zip(rows, vectors):
+        p_corr = shadow.score_linear(head, vec)["correction"]
+        expected = p_corr if p_corr >= threshold else 1.0 - p_corr
+        assert row["confidence"] == round(float(expected), 6)
+        weighted = w_hash * p_corr
+        weighted_conf = weighted if weighted >= threshold else 1.0 - weighted
+        if round(float(weighted_conf), 6) != round(float(expected), 6):
+            differs_from_weighted += 1
+    assert differs_from_weighted == len(items)

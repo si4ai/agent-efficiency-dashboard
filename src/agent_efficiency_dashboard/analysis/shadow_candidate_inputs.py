@@ -7,7 +7,8 @@ the transcript or priors statements aed already reads allow:
 - aed_skill_relevance: SKILL / SKILL_SUMMARY / USER_PROMPT for each skill load.
 - aed_cli_error_quality: META header, ERROR, COMMAND for each failed tool result.
 - aed_rework_attribution and aed_task_complexity: commit or PR text when a
-  transcript record carries commit fields (subject plus files); otherwise none.
+  transcript record carries commit fields (subject plus files), plus commit or PR
+  titles aed collected into its history (collected_change_records).
 - aed_priors_dup_conflict: pair text with pair-local similarity features.
 - aed_memory_decay: the prior, persona, memory, or skill statement text.
 
@@ -125,7 +126,8 @@ def _tool_input(ev: dict[str, Any]) -> dict[str, Any]:
 
 
 def _result_payload(ev: dict[str, Any]) -> Any:
-    for key in ("result", "content", "output", "text"):
+    # err/error/stderr: compact exports that keep only the failure text of a result.
+    for key in ("result", "content", "output", "text", "err", "error", "stderr"):
         if key in ev:
             return ev[key]
     inner = ev.get("message")
@@ -754,12 +756,95 @@ def task_complexity_text(rec: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
-def rework_items(sessions: list[list[dict[str, Any]]]) -> list[ShadowItem]:
-    return [ShadowItem(text=rework_text(rec), status_quo_decision="unclassified") for rec in _commit_records(sessions)]
+def collected_change_records(
+    history: list[Any],
+    config: Any,
+    *,
+    project: str | None = None,
+) -> list[dict[str, Any]]:
+    """commit or PR records from aed's collected history, for transcripts without commit text.
+
+    A history point counts when its dims carry a change title (title, subject, or
+    commit_subject), which is what PR and commit collectors store. One record per
+    collected item (source plus item id), even when the collector emits several
+    metrics for it. The repo is the dims repo when present, else the collector's
+    configured project. Collected records carry no file list or body unless the
+    collector stored them as dims, so the text builders fall back to their
+    "none"/absent forms for those parts.
+    """
+    projects = {col.name: col.project for col in getattr(config, "collectors", ())}
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for point in history:
+        dims = dict(getattr(point, "dims", None) or {})
+        subject = ""
+        for key in ("subject", "commit_subject", "title"):
+            value = dims.get(key)
+            if isinstance(value, str) and value.strip():
+                subject = value.strip()
+                break
+        if not subject:
+            continue
+        source = str(getattr(point, "source", ""))
+        key_text = str(getattr(point, "key", ""))
+        parts = key_text.split(":")
+        item_id = ":".join(parts[:-1]) if len(parts) >= 3 else key_text
+        ident = (source, item_id)
+        if ident in seen:
+            continue
+        seen.add(ident)
+        repo = dims.get("repo") or projects.get(source) or str(getattr(point, "project", "") or "unknown")
+        if project and project not in (repo, getattr(point, "project", None)):
+            continue
+        rec: dict[str, Any] = {"subject": subject, "repo": repo, "files": []}
+        files = dims.get("files")
+        if isinstance(files, str) and files.strip():
+            rec["files"] = [part.strip() for part in files.split(",") if part.strip()]
+        body = dims.get("body")
+        if isinstance(body, str) and body.strip():
+            rec["body"] = body
+        out.append(rec)
+    return out
 
 
-def task_complexity_items(sessions: list[list[dict[str, Any]]]) -> list[ShadowItem]:
-    return [ShadowItem(text=task_complexity_text(rec), status_quo_decision="unclassified") for rec in _commit_records(sessions)]
+def _change_records(
+    sessions: list[list[dict[str, Any]]],
+    collected: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """transcript-embedded commit records first, then collected records not already embedded."""
+    embedded = _commit_records(sessions)
+    if not collected:
+        return embedded
+    seen = {
+        (str(rec.get("repo") or rec.get("project") or ""), str(rec.get("subject") or rec.get("commit_subject") or "").strip())
+        for rec in embedded
+    }
+    out = list(embedded)
+    for rec in collected:
+        if (str(rec.get("repo") or ""), str(rec.get("subject") or "").strip()) in seen:
+            continue
+        out.append(rec)
+    return out
+
+
+def rework_items(
+    sessions: list[list[dict[str, Any]]],
+    collected: list[dict[str, Any]] | None = None,
+) -> list[ShadowItem]:
+    return [
+        ShadowItem(text=rework_text(rec), status_quo_decision="unclassified")
+        for rec in _change_records(sessions, collected)
+    ]
+
+
+def task_complexity_items(
+    sessions: list[list[dict[str, Any]]],
+    collected: list[dict[str, Any]] | None = None,
+) -> list[ShadowItem]:
+    return [
+        ShadowItem(text=task_complexity_text(rec), status_quo_decision="unclassified")
+        for rec in _change_records(sessions, collected)
+    ]
 
 
 # ---------------------------------------------------------------- priors pairs and memory

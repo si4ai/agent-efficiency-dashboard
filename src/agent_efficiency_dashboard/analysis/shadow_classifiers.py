@@ -39,17 +39,20 @@ SHADOW_FIELDS = (
     "latency_ms",
 )
 
+SHADOW_INSTALL_HINT = (
+    'install the optional shadow extra: uv tool install "agent-efficiency-dashboard[shadow]" '
+    '(or pip install "agent-efficiency-dashboard[shadow]")'
+)
+
 MISSING_ENCODER_HINT = (
-    "shadow classifier encoder is unavailable: install optional sentence-transformers "
-    "(hybrid-classifier sentence-transformers extra) to score the pinned embedding model; "
-    "status-quo output is unchanged"
+    "shadow classifier encoder is unavailable: " + SHADOW_INSTALL_HINT
+    + " to score the pinned embedding model; status-quo output is unchanged"
 )
 
 FALLBACK_HINT = (
     "shadow classifier {classifier}: dense encoder unavailable ({reason}); "
     "scored with the stdlib hash_champ member only, so rows are a hash_champ fallback "
-    "and not the full ensemble; install optional sentence-transformers "
-    "(hybrid-classifier sentence-transformers extra) to score the ensemble; "
+    "and not the full ensemble; " + SHADOW_INSTALL_HINT + " to score the ensemble; "
     "status-quo output is unchanged"
 )
 
@@ -343,6 +346,10 @@ def _record_text(rec: dict[str, Any]) -> str:
         return _content_text(rec.get("content"))
     if "text" in rec:
         return _content_text(rec.get("text"))
+    # compact exports that keep the turn text under a short key.
+    for key in ("txt", "msg"):
+        if isinstance(rec.get(key), str):
+            return rec[key]
     return ""
 
 
