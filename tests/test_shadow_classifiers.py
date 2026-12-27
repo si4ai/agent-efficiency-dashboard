@@ -101,17 +101,6 @@ def _sessions_fixture(tmp_path: Path) -> Path:
     return transcript
 
 
-def _stable_output(text: str) -> object:
-    """parse JSON output with generated_at normalized; priors-review stamps the wall clock."""
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        return text
-    if isinstance(data, dict) and "generated_at" in data:
-        data["generated_at"] = "<normalized>"
-    return data
-
-
 def test_default_priors_review_and_sessions_unchanged(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     cfg, data_dir = _priors_fixture(tmp_path)
     rc = main(["priors-review", "--config", str(cfg), "--data-dir", str(data_dir), "--json"])
@@ -181,7 +170,7 @@ def test_shadow_mode_writes_rows_without_changing_output(
     ])
     assert rc == 0
     shadowed = capsys.readouterr()
-    assert _stable_output(shadowed.out) == _stable_output(baseline)
+    assert shadowed.out == baseline
     rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line]
     assert rows
     for row in rows:
@@ -211,7 +200,7 @@ def test_shadow_mode_writes_rows_without_changing_output(
     ])
     assert rc == 0
     shadowed_sessions = capsys.readouterr()
-    assert _stable_output(shadowed_sessions.out) == _stable_output(base_sessions)
+    assert shadowed_sessions.out == base_sessions
     turn_rows = [json.loads(line) for line in turn_log.read_text(encoding="utf-8").splitlines() if line]
     assert len(turn_rows) == 2
     for row in turn_rows:
@@ -246,7 +235,7 @@ def test_missing_encoder_prints_hint_and_keeps_output(
     ])
     assert rc == 0
     captured = capsys.readouterr()
-    assert _stable_output(captured.out) == _stable_output(baseline)
+    assert captured.out == baseline
     assert "hybrid-classifier" in captured.err
     assert "status-quo output is unchanged" in captured.err
     assert not log_path.exists()
@@ -270,9 +259,15 @@ def test_missing_encoder_prints_hint_and_keeps_output(
     ])
     assert rc == 0
     captured = capsys.readouterr()
-    assert _stable_output(captured.out) == _stable_output(base_sessions)
+    assert captured.out == base_sessions
     assert "hybrid-classifier" in captured.err
-    assert not turn_log.exists()
+    # aed_turn_steering falls back to its stdlib hash_champ member and says so.
+    assert "hash_champ" in captured.err
+    assert "status-quo output is unchanged" in captured.err
+    turn_rows = [json.loads(line) for line in turn_log.read_text(encoding="utf-8").splitlines() if line]
+    assert len(turn_rows) == 2
+    for row in turn_rows:
+        assert set(row) == FIELDS
 
 
 def test_hash_projection_matches_hybrid_classifier() -> None:
@@ -299,7 +294,6 @@ def test_help_documents_shadow_tradeoff(capsys: pytest.CaptureFixture[str]) -> N
     sessions_help = capsys.readouterr().out
     assert "--classifier-mode" in sessions_help
     assert "recall-biased" in sessions_help
-
 
 
 def test_encoder_loads_local_files_only(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -335,3 +329,129 @@ def test_uncached_encoder_weights_fail_open(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
     with pytest.raises(shadow.ShadowUnavailable):
         shadow.encode_with_sentence_transformer("BAAI/bge-base-en-v1.5", ["a"])
+
+
+def _boom_encoder(texts):
+    raise shadow.ShadowUnavailable()
+
+
+def _boom_model_encoder(model_name, texts):
+    raise shadow.ShadowUnavailable()
+
+
+def test_turn_steering_falls_back_to_hash_champ_when_encoder_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    items = [
+        shadow.ShadowItem(text="USER: please start the review", status_quo_decision="unclassified"),
+        shadow.ShadowItem(text="USER: no, that is wrong, use the other file", status_quo_decision="unclassified"),
+    ]
+    rows, hint = shadow.score_turn_steering_with_fallback(items, encoder=_boom_encoder)
+    assert hint is not None
+    assert "aed_turn_steering" in hint
+    assert "hash_champ" in hint
+    assert "fallback" in hint
+    assert "status-quo output is unchanged" in hint
+
+    # the fallback rows are exactly the stdlib hash_champ member at the locked threshold.
+    base = shadow.bundled_version_dir("aed_turn_steering")
+    head = shadow.load_linear_head(base / "members" / "hash_champ" / "head.json")
+    threshold = float(json.loads((base / "ensemble.json").read_text(encoding="utf-8"))["threshold"]["locked"])
+    vectors = shadow.hash_projection([item.text for item in items], dims=int(head["dims"]))
+    assert len(rows) == len(items)
+    for row, vec in zip(rows, vectors):
+        p_corr = shadow.score_linear(head, vec)["correction"]
+        expected = "correction" if p_corr >= threshold else "new_ask"
+        assert row["classifier_pred"] == expected
+        assert set(row) == FIELDS
+
+
+def test_turn_steering_ensemble_unchanged_when_encoder_available() -> None:
+    items = [shadow.ShadowItem(text="USER: no, that is wrong", status_quo_decision="unclassified")]
+    rows, hint = shadow.score_turn_steering_with_fallback(items, encoder=_stub_encoder(768))
+    assert hint is None
+    plain = shadow.score_turn_steering(items, encoder=_stub_encoder(768))
+    drop = lambda rs: [{k: v for k, v in r.items() if k != "latency_ms"} for r in rs]
+    assert drop(rows) == drop(plain)
+
+
+def test_sessions_shadow_fallback_writes_rows_and_hints_on_stderr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(shadow, "encode_with_sentence_transformer", _boom_model_encoder)
+    transcript = _sessions_fixture(tmp_path)
+    data_dir = tmp_path / "data"
+    rc = main(["sessions", "--transcript", str(transcript), "--data-dir", str(data_dir), "--json"])
+    assert rc == 0
+    baseline = capsys.readouterr().out
+    log_path = tmp_path / "fallback-turn.jsonl"
+    rc = main([
+        "sessions", "--transcript", str(transcript), "--data-dir", str(data_dir), "--json",
+        "--classifier-mode", "shadow", "--shadow-log", str(log_path),
+    ])
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert captured.out == baseline
+    assert "dense encoder unavailable" in captured.err
+    assert "hash_champ" in captured.err
+    rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line]
+    assert len(rows) == 2
+
+
+def test_turn_steering_fallback_when_encoder_cannot_load_locally(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import types
+
+    class FakeModel:
+        def __init__(self, model_name: str, **kwargs: object) -> None:
+            raise OSError("weights not cached")
+
+    fake = types.ModuleType("sentence_transformers")
+    fake.SentenceTransformer = FakeModel  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
+    log_path = tmp_path / "uncached.jsonl"
+    items = [shadow.ShadowItem(text="USER: stop, redo it", status_quo_decision="unclassified")]
+    hint = shadow.run_shadow(classifier="aed_turn_steering", items=items, log_path=log_path)
+    assert hint is not None
+    assert "could not load the pinned embedding model" in hint
+    assert "hash_champ" in hint
+    assert len(log_path.read_text(encoding="utf-8").splitlines()) == 1
+
+    priors_log = tmp_path / "uncached-priors.jsonl"
+    hint = shadow.run_shadow(classifier="aed_priors_triage", items=items, log_path=priors_log)
+    assert hint is not None
+    assert "could not load the pinned embedding model" in hint
+    assert not priors_log.exists()
+
+
+def test_zero_items_prints_hint_and_writes_no_empty_log(tmp_path: Path) -> None:
+    from agent_efficiency_dashboard.analysis import shadow_candidates as candidates
+
+    for classifier in ("aed_turn_steering", "aed_priors_triage"):
+        log_path = tmp_path / f"{classifier}.jsonl"
+        hint = shadow.run_shadow(classifier=classifier, items=[], log_path=log_path)
+        assert hint is not None, classifier
+        assert "scored 0 items" in hint
+        assert "status-quo output is unchanged" in hint
+        assert not log_path.exists()
+    for classifier in candidates.SESSION_CANDIDATES:
+        log_path = tmp_path / f"{classifier}.jsonl"
+        hint = candidates.run_candidate_shadow(classifier=classifier, items=[], log_path=log_path)
+        assert hint is not None and "scored 0 items" in hint, classifier
+        assert not log_path.exists()
+
+
+def test_sessions_shadow_without_user_turns_hints_zero_items(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    transcript = tmp_path / "no-user.jsonl"
+    transcript.write_text(json.dumps({"role": "assistant", "content": "done"}) + "\n", encoding="utf-8")
+    data_dir = tmp_path / "data"
+    rc = main([
+        "sessions", "--transcript", str(transcript), "--data-dir", str(data_dir), "--json",
+        "--classifier-mode", "shadow",
+    ])
+    assert rc == 0
+    captured = capsys.readouterr()
+    json.loads(captured.out)
+    assert "aed_turn_steering scored 0 items" in captured.err
+    assert not (data_dir / "shadow" / "aed_turn_steering.jsonl").exists()

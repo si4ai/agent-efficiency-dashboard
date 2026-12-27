@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import shlex
 from pathlib import Path
+
+import pytest
 
 from agent_efficiency_dashboard.cli.main import main
 from agent_efficiency_dashboard.cli.usage import COMMANDS
@@ -55,3 +59,29 @@ def test_cli_end_to_end_init_mark_brief_render_priors_retire(tmp_path: Path, cap
     gate = json.loads(capsys.readouterr().out)
     assert gate["skill"] == "demo-skill"
     assert "verdict" in gate
+
+
+def test_refresh_help_examples_run_after_fresh_init(tmp_path: Path, capsys) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["refresh", "--help"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "agent-transcripts" not in out
+    examples = [line.strip() for line in out.split("examples:", 1)[1].splitlines() if line.strip().startswith("aed ")]
+    assert examples
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    cwd = os.getcwd()
+    os.chdir(fresh)
+    try:
+        assert main(["init"]) == 0
+        capsys.readouterr()
+        for example in examples:
+            argv = shlex.split(example.split("(", 1)[0].strip())
+            assert argv[0] == "aed"
+            if "NAME" in argv:
+                continue
+            assert main(argv[1:]) == 0, example
+            capsys.readouterr()
+    finally:
+        os.chdir(cwd)

@@ -152,19 +152,46 @@ def _add_output_format_flags(
         fmt_help = fmt_help[0].upper() + fmt_help[1:]
         md_help = md_help[0].upper() + md_help[1:]
         json_help = json_help[0].upper() + json_help[1:]
-    p.add_argument("--format", default=default, choices=choices, help=fmt_help)
+    # default None marks "--format not given" so conflicting format flags can be detected.
+    p.add_argument("--format", default=None, choices=choices, help=fmt_help)
     p.add_argument("--md", action="store_true", help=md_help)
     p.add_argument("--json", action="store_true", help=json_help)
+    p.set_defaults(format_default=default)
+
+
+def _normalize_format(fmt: str) -> str:
+    return "markdown" if fmt == "md" else fmt
 
 
 def _output_format(args: Any) -> str:
-    """resolve the output format: --json wins, then --md, then --format (md means markdown)."""
-    if getattr(args, "json", False):
-        return "json"
+    """resolve the output format from --format, --md and --json (md means markdown).
+
+    Flags that agree (for example --format json --json) are fine. Flags that name
+    different formats are a usage error (exit 2) instead of a silent precedence pick.
+    With no format flag, the subcommand default applies.
+    """
+    requested: list[tuple[str, str]] = []
+    fmt = getattr(args, "format", None)
+    if fmt is not None:
+        requested.append((f"--format {fmt}", _normalize_format(fmt)))
     if getattr(args, "md", False):
-        return "markdown"
-    fmt = getattr(args, "format", "markdown")
-    return "markdown" if fmt == "md" else fmt
+        requested.append(("--md", "markdown"))
+    if getattr(args, "json", False):
+        requested.append(("--json", "json"))
+    if len({name for _flag, name in requested}) > 1:
+        given = " ".join(flag for flag, _name in requested)
+        command = getattr(args, "command", "") or ""
+        prefix = f"aed {command}" if command else "aed"
+        raise CliError(
+            f"conflicting output format flags: {given}; pass only one of --format, --md, --json",
+            valid_options=("--format", "--md", "--json"),
+            suggestion=requested[-1][0],
+            example=f"{prefix} {requested[-1][0]}",
+            command=command,
+        )
+    if requested:
+        return requested[0][1]
+    return _normalize_format(getattr(args, "format_default", "markdown"))
 
 
 def _add_common_flags(p: argparse.ArgumentParser) -> None:
