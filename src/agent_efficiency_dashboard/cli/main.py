@@ -21,6 +21,18 @@ from agent_efficiency_dashboard.analysis.shadow_classifiers import (
     priors_shadow_items,
     run_shadow,
 )
+from agent_efficiency_dashboard.analysis.shadow_candidate_inputs import (
+    cli_error_items,
+    dup_conflict_items,
+    load_sessions,
+    memory_decay_items,
+    rework_items,
+    semantic_thrash_items,
+    skill_relevance_items,
+    skill_summaries_from_config,
+    task_complexity_items,
+)
+from agent_efficiency_dashboard.analysis.shadow_candidates import run_candidate_shadow
 from agent_efficiency_dashboard.cli.usage import (
     COMMANDS,
     DESCRIPTIONS,
@@ -239,7 +251,8 @@ def build_parser() -> SelfDescribingParser:
         choices=("off", "shadow"),
         help=(
             "starter classifier rollout mode (default: off). shadow logs aed_priors_triage "
-            "predictions without changing findings. Rollout order is shadow -> active -> default; "
+            "plus the aed_priors_dup_conflict and aed_memory_decay candidates "
+            "without changing findings. Rollout order is shadow -> active -> default; "
             "only off and shadow are available. The classifier is a recall-biased pre-filter: "
             "prefer false positives over missed anti-rules or replaceable prose."
         ),
@@ -272,7 +285,9 @@ def build_parser() -> SelfDescribingParser:
         choices=("off", "shadow"),
         help=(
             "starter classifier rollout mode (default: off). shadow logs aed_turn_steering "
-            "predictions without changing session diagnostics. Rollout order is shadow -> active -> default; "
+            "plus the aed_semantic_thrash, aed_skill_relevance, aed_cli_error_quality, "
+            "aed_rework_attribution and aed_task_complexity candidates "
+            "without changing session diagnostics. Rollout order is shadow -> active -> default; "
             "only off and shadow are available. The classifier is a recall-biased correction filter: "
             "prefer false positives over missed corrections."
         ),
@@ -515,6 +530,18 @@ def _run(args: argparse.Namespace) -> int:
             )
             if hint:
                 sys.stderr.write(hint + "\n")
+            findings = report.get("findings", [])
+            for name, items in (
+                ("aed_priors_dup_conflict", dup_conflict_items(statements, findings)),
+                ("aed_memory_decay", memory_decay_items(statements)),
+            ):
+                hint = run_candidate_shadow(
+                    classifier=name,
+                    items=items,
+                    log_path=default_shadow_path(data_dir, name),
+                )
+                if hint:
+                    sys.stderr.write(hint + "\n")
         semantic = report.get("semantic_review", {})
         if semantic.get("status") == "error":
             sys.stderr.write(
@@ -567,6 +594,25 @@ def _run(args: argparse.Namespace) -> int:
             )
             if hint:
                 sys.stderr.write(hint + "\n")
+            sessions = load_sessions(
+                config,
+                paths=list(args.transcript) or None,
+                project=args.project,
+            )
+            for name, items in (
+                ("aed_semantic_thrash", semantic_thrash_items(sessions)),
+                ("aed_skill_relevance", skill_relevance_items(sessions, skill_summaries_from_config(config))),
+                ("aed_cli_error_quality", cli_error_items(sessions)),
+                ("aed_rework_attribution", rework_items(sessions)),
+                ("aed_task_complexity", task_complexity_items(sessions)),
+            ):
+                hint = run_candidate_shadow(
+                    classifier=name,
+                    items=items,
+                    log_path=default_shadow_path(data_dir, name),
+                )
+                if hint:
+                    sys.stderr.write(hint + "\n")
         return 0
 
     if args.command == "render":

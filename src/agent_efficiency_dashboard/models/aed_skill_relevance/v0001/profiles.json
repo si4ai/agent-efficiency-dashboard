@@ -1,0 +1,30 @@
+{
+  "calibration_source": "preset",
+  "gates": {
+    "balanced": {
+      "gray_fallback": "undecided",
+      "min_margin": 0.15,
+      "min_top1": 0.55,
+      "preset": "balanced",
+      "source": "preset",
+      "target_local_accuracy": 0.82
+    },
+    "precision": {
+      "gray_fallback": "reject",
+      "min_margin": 0.3,
+      "min_top1": 0.75,
+      "preset": "precision",
+      "source": "preset",
+      "target_local_accuracy": 0.92
+    },
+    "recall": {
+      "gray_fallback": "accept",
+      "min_margin": 0.05,
+      "min_top1": 0.4,
+      "preset": "recall",
+      "source": "preset",
+      "target_local_accuracy": 0.7
+    }
+  },
+  "task": "multiclass"
+}

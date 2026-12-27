@@ -1,0 +1,24 @@
+{
+  "classifier": "aed_task_complexity",
+  "encoder_id": "hash-proj-v1",
+  "encoder_revision": "1",
+  "files": {
+    "head.json": "6d9d6acf11d32a7b1ef43992a8153f4e2bb0ddcb7f3cf5247b40d8035ddd9489",
+    "profiles.json": "facbcb8a66770c5ed5d46d4704c98a89914495aa75ac7318e989793a669710ca"
+  },
+  "head_type": "linear_logistic",
+  "labels": [
+    "trivial",
+    "small",
+    "medium",
+    "large"
+  ],
+  "manifest_sha256": "71eba9b1bf3fd25f2896a3352d18908f13d1c227f62e55b89c14d2cb4e5c24e5",
+  "profiles": [
+    "balanced",
+    "precision"
+  ],
+  "status": "promoted",
+  "train_items": 1450,
+  "version": "v0001"
+}

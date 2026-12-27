@@ -1,0 +1,22 @@
+{
+  "classifier": "aed_priors_dup_conflict",
+  "encoder_id": "hash-proj-v1",
+  "encoder_revision": "1",
+  "files": {
+    "head.json": "2c1fdbab66715ed14e672a3fc1b45656b44b2f988497449fbd348000d8f84c40",
+    "profiles.json": "471dac6c3fa8598abc2b4d34b42af45179b6b318fde93b67f5b0efd2f09c2ba8"
+  },
+  "head_type": "linear_logistic",
+  "labels": [
+    "independent",
+    "duplicate_or_conflict"
+  ],
+  "manifest_sha256": "cc9b6e26fe13a4cb76cdf780738d8bd5e2c7e2bc19336e1ec894cc41b688ab42",
+  "profiles": [
+    "balanced",
+    "recall"
+  ],
+  "status": "promoted",
+  "train_items": 309,
+  "version": "v0001"
+}

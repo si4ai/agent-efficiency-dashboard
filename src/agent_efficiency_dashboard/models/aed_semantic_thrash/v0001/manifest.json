@@ -1,0 +1,46 @@
+{
+  "allow_judge": false,
+  "calibration": "temperature",
+  "classifier": "aed_semantic_thrash",
+  "encoder": {
+    "device": "cpu",
+    "dims": 512,
+    "dtype": "float32",
+    "encoder_id": "hash-proj-512",
+    "revision": "1",
+    "type": "hash_projection"
+  },
+  "files": {
+    "head.json": "ae04ba9b7a345b7ad2530901836d6a3ef94231a903be3306ca676e77d2a8fe34",
+    "profiles.json": "a04aedcbed383b1aa342c93de1c082d22206667101958ecbf1ca2b396f3a4b16"
+  },
+  "head": {
+    "epochs": 160,
+    "l2": 0.005,
+    "learning_rate": 0.2,
+    "type": "linear_logistic"
+  },
+  "head_type": "linear_logistic",
+  "hyperparams": {
+    "epochs": 180,
+    "l2": 0.0005,
+    "learning_rate": 0.1,
+    "scale": 4.0
+  },
+  "labels": [
+    "semantic_thrash"
+  ],
+  "manifest_sha256": "9ba5b1591ed911e7a6abc7f56912aea22ce3879a16b3ca6ed9fa40817cd85c35",
+  "profiles": [
+    "balanced",
+    "precision",
+    "recall"
+  ],
+  "promoted_to_live": false,
+  "shadow_only": true,
+  "status": "promoted",
+  "trial_id": "grid-r0-t002-7387e9",
+  "val_bal_thr": 0.58,
+  "val_rec_thr": 0.46,
+  "version": "v0001"
+}
