@@ -133,7 +133,7 @@ def test_hash_scores_match_hybrid_classifier_reference() -> None:
     vector = candidates.hash_projection([SAMPLE["aed_semantic_thrash"]], dims=loaded.dims)[0]
     scores = candidates.calibrate(loaded, candidates.raw_scores(loaded, vector))
     assert 0.0 < scores["semantic_thrash"] < 1.0
-    assert loaded.calibrator == {"method": "temperature", "temperature": 0.9}
+    assert loaded.calibrator == {"method": "temperature", "temperature": 0.2}
 
 
 def _session_fixture(tmp_path: Path) -> Path:
@@ -294,22 +294,22 @@ def test_threshold_boundaries_pin_accept_gray_and_reject() -> None:
     """kill a flipped high-threshold comparison on the binary profile bands."""
     loaded = candidates.load_candidate("aed_semantic_thrash")
     label = "semantic_thrash"
-    # precision: high 0.8, low 0.55, gray_fallback reject
-    assert candidates.profile_decision(loaded, {label: 0.8}, "precision") == "accept"
-    assert candidates.profile_decision(loaded, {label: 0.9}, "precision") == "accept"
-    assert candidates.profile_decision(loaded, {label: 0.799999}, "precision") == "reject"
-    assert candidates.profile_decision(loaded, {label: 0.55}, "precision") == "reject"
-    assert candidates.profile_decision(loaded, {label: 0.549999}, "precision") == "reject"
-    # balanced: high 0.65, low 0.4, gray_fallback undecided
-    assert candidates.profile_decision(loaded, {label: 0.65}, "balanced") == "accept"
-    assert candidates.profile_decision(loaded, {label: 0.649999}, "balanced") == "gray"
-    assert candidates.profile_decision(loaded, {label: 0.4}, "balanced") == "gray"
-    assert candidates.profile_decision(loaded, {label: 0.399999}, "balanced") == "reject"
-    # recall: high 0.55, low 0.25, gray_fallback accept
-    assert candidates.profile_decision(loaded, {label: 0.55}, "recall") == "accept"
-    assert candidates.profile_decision(loaded, {label: 0.549999}, "recall") == "accept"
-    assert candidates.profile_decision(loaded, {label: 0.25}, "recall") == "accept"
-    assert candidates.profile_decision(loaded, {label: 0.249999}, "recall") == "reject"
+    # precision: high 0.94, low 0.79, gray_fallback reject
+    assert candidates.profile_decision(loaded, {label: 0.94}, "precision") == "accept"
+    assert candidates.profile_decision(loaded, {label: 0.99}, "precision") == "accept"
+    assert candidates.profile_decision(loaded, {label: 0.939999}, "precision") == "reject"
+    assert candidates.profile_decision(loaded, {label: 0.79}, "precision") == "reject"
+    assert candidates.profile_decision(loaded, {label: 0.789999}, "precision") == "reject"
+    # balanced: high 0.79, low 0.63, gray_fallback undecided
+    assert candidates.profile_decision(loaded, {label: 0.79}, "balanced") == "accept"
+    assert candidates.profile_decision(loaded, {label: 0.789999}, "balanced") == "gray"
+    assert candidates.profile_decision(loaded, {label: 0.63}, "balanced") == "gray"
+    assert candidates.profile_decision(loaded, {label: 0.629999}, "balanced") == "reject"
+    # recall: high 0.62, low 0.47, gray_fallback accept
+    assert candidates.profile_decision(loaded, {label: 0.62}, "recall") == "accept"
+    assert candidates.profile_decision(loaded, {label: 0.619999}, "recall") == "accept"
+    assert candidates.profile_decision(loaded, {label: 0.47}, "recall") == "accept"
+    assert candidates.profile_decision(loaded, {label: 0.469999}, "recall") == "reject"
 
 
 def test_linear_logistic_raw_score_is_sigmoid_not_inverted() -> None:

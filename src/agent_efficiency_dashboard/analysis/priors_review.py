@@ -453,6 +453,37 @@ def _semantic_status_block(
     return block
 
 
+_JSON_KEY_LINE_RE = re.compile(r'^"(?:[^"\\]|\\.)*"\s*:')
+_JSON_BRACKET_LINES = {"{", "}", "[", "]", "},", "],"}
+_FRONTMATTER_FENCE = "---"
+
+
+def _frontmatter_line_numbers(lines: list[str]) -> set[int]:
+    """1-based line numbers of a leading YAML frontmatter block (both fences included).
+
+    Only a block that opens on the first line with '---' and has a closing '---'
+    or '...' counts; an unclosed opener is treated as ordinary content.
+    """
+    if not lines or lines[0].strip() != _FRONTMATTER_FENCE:
+        return set()
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() in (_FRONTMATTER_FENCE, "..."):
+            return set(range(1, idx + 2))
+    return set()
+
+
+def _is_json_config_line(path: Path, stripped: str) -> bool:
+    """true for raw JSON config lines: any line of a .json file, or a line that is a
+    JSON object/array bracket or a '"key": value' entry."""
+    if path.suffix.lower() == ".json":
+        return True
+    if stripped in _JSON_BRACKET_LINES:
+        return True
+    if stripped[:1] in ("{", "[") and stripped[-1:] in ("}", "]", ","):
+        return True
+    return bool(_JSON_KEY_LINE_RE.match(stripped))
+
+
 class PriorsReviewAnalyzer:
     """Runs high-signal quantitative priors and skills review checks across configured agents."""
 
@@ -680,6 +711,7 @@ class PriorsReviewAnalyzer:
             for kind, paths in buckets:
                 for fpath in paths:
                     text = fpath.read_text(encoding="utf-8", errors="replace")
+                    frontmatter_lines = _frontmatter_line_numbers(text.splitlines())
                     nbytes = len(text.encode("utf-8"))
                     nchars = len(text)
                     est_tokens = max(1, nchars // 4) if nchars else 0
@@ -913,6 +945,11 @@ class PriorsReviewAnalyzer:
                         norm = _normalize_line(stripped)
                         if len(norm) >= pconf.min_duplicate_line_chars:
                             line_locations.setdefault(norm, []).append((str(fpath), lineno, stripped, owner))
+                        # shadow statement inputs skip YAML frontmatter and raw JSON
+                        # config lines; they are metadata, not prior statements.
+                        # duplicate-line tracking above still sees every line.
+                        if lineno in frontmatter_lines or _is_json_config_line(fpath, stripped):
+                            continue
                         statements.append(
                             {
                                 "agent": agent.id,
