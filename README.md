@@ -396,3 +396,30 @@ uses its balanced profile because its recall profile flags most errors, and
 `aed_task_complexity` has no recall profile. `aed_proxy_vs_outcome` is not bundled
 because its training is paused for a data gap. dense-encoder candidates print a
 hint and skip their log when optional `sentence-transformers` is missing.
+
+## Classifiers
+
+Every classifier bundled in `aed` is a shadow candidate. None is live: no classifier
+changes a finding, a session diagnostic, or any other `aed` output. Shadow scoring
+runs only when a command is called with `--classifier-mode shadow` (default `off`).
+
+| classifier | mode | artifact | encoder | runs in | shadow log |
+| --- | --- | --- | --- | --- | --- |
+| `aed_priors_triage` | shadow | `v0001` (cycle 2, bge-small head) | bge-small-en-v1.5 | `aed priors-review --classifier-mode shadow` | `--shadow-log PATH`, default `<data-dir>/shadow/aed_priors_triage.jsonl` |
+| `aed_turn_steering` | shadow | `v0001` (cycle 3, 0.5/0.5 bge-base + hash ensemble, locked threshold 0.25495) | bge-base-en-v1.5 + hash projection | `aed sessions --classifier-mode shadow` | `--shadow-log PATH`, default `<data-dir>/shadow/aed_turn_steering.jsonl` |
+| `aed_priors_dup_conflict` | shadow | `v0001` | hash projection | `aed priors-review --classifier-mode shadow` | `<data-dir>/shadow/aed_priors_dup_conflict.jsonl` |
+| `aed_memory_decay` | shadow | `v0001` | bge-base-en-v1.5 | `aed priors-review --classifier-mode shadow` | `<data-dir>/shadow/aed_memory_decay.jsonl` |
+| `aed_semantic_thrash` | shadow | `v0001` | hash projection | `aed sessions --classifier-mode shadow` | `<data-dir>/shadow/aed_semantic_thrash.jsonl` |
+| `aed_skill_relevance` | shadow | `v0001` | hash projection | `aed sessions --classifier-mode shadow` | `<data-dir>/shadow/aed_skill_relevance.jsonl` |
+| `aed_cli_error_quality` | shadow | `v0001` | bge-small-en-v1.5 | `aed sessions --classifier-mode shadow` | `<data-dir>/shadow/aed_cli_error_quality.jsonl` |
+| `aed_rework_attribution` | shadow | `v0001` | hash projection | `aed sessions --classifier-mode shadow` | `<data-dir>/shadow/aed_rework_attribution.jsonl` |
+| `aed_task_complexity` | shadow | `v0001` | hash projection | `aed sessions --classifier-mode shadow` | `<data-dir>/shadow/aed_task_complexity.jsonl` |
+
+`<data-dir>` is `--data-dir`, else `$AED_DATA_DIR`, else `.aed-data`. Artifacts are
+compact JSON heads under `src/agent_efficiency_dashboard/models/<classifier>/v0001/`;
+embedding weights are not bundled. A dense encoder loads lazily from the local
+hugging face cache only (`local_files_only`), so shadow scoring never downloads
+weights. When `sentence-transformers` or the cached weights are missing, `aed`
+prints a hint on stderr, writes no shadow rows for that classifier, and leaves
+stdout and the exit code unchanged. `aed_proxy_vs_outcome` is not bundled because
+its training is paused for a data gap.

@@ -101,6 +101,17 @@ def _sessions_fixture(tmp_path: Path) -> Path:
     return transcript
 
 
+def _stable_output(text: str) -> object:
+    """parse JSON output with generated_at normalized; priors-review stamps the wall clock."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return text
+    if isinstance(data, dict) and "generated_at" in data:
+        data["generated_at"] = "<normalized>"
+    return data
+
+
 def test_default_priors_review_and_sessions_unchanged(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     cfg, data_dir = _priors_fixture(tmp_path)
     rc = main(["priors-review", "--config", str(cfg), "--data-dir", str(data_dir), "--json"])
@@ -170,7 +181,7 @@ def test_shadow_mode_writes_rows_without_changing_output(
     ])
     assert rc == 0
     shadowed = capsys.readouterr()
-    assert shadowed.out == baseline
+    assert _stable_output(shadowed.out) == _stable_output(baseline)
     rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line]
     assert rows
     for row in rows:
@@ -200,7 +211,7 @@ def test_shadow_mode_writes_rows_without_changing_output(
     ])
     assert rc == 0
     shadowed_sessions = capsys.readouterr()
-    assert shadowed_sessions.out == base_sessions
+    assert _stable_output(shadowed_sessions.out) == _stable_output(base_sessions)
     turn_rows = [json.loads(line) for line in turn_log.read_text(encoding="utf-8").splitlines() if line]
     assert len(turn_rows) == 2
     for row in turn_rows:
@@ -235,7 +246,7 @@ def test_missing_encoder_prints_hint_and_keeps_output(
     ])
     assert rc == 0
     captured = capsys.readouterr()
-    assert captured.out == baseline
+    assert _stable_output(captured.out) == _stable_output(baseline)
     assert "hybrid-classifier" in captured.err
     assert "status-quo output is unchanged" in captured.err
     assert not log_path.exists()
@@ -259,7 +270,7 @@ def test_missing_encoder_prints_hint_and_keeps_output(
     ])
     assert rc == 0
     captured = capsys.readouterr()
-    assert captured.out == base_sessions
+    assert _stable_output(captured.out) == _stable_output(base_sessions)
     assert "hybrid-classifier" in captured.err
     assert not turn_log.exists()
 
@@ -288,3 +299,39 @@ def test_help_documents_shadow_tradeoff(capsys: pytest.CaptureFixture[str]) -> N
     sessions_help = capsys.readouterr().out
     assert "--classifier-mode" in sessions_help
     assert "recall-biased" in sessions_help
+
+
+
+def test_encoder_loads_local_files_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import types
+
+    calls: list[dict[str, object]] = []
+
+    class FakeModel:
+        def __init__(self, model_name: str, **kwargs: object) -> None:
+            calls.append({"model_name": model_name, **kwargs})
+
+        def encode(self, texts: list[str], normalize_embeddings: bool = False) -> list[list[float]]:
+            return [[1.0, 0.0] for _ in texts]
+
+    fake = types.ModuleType("sentence_transformers")
+    fake.SentenceTransformer = FakeModel  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
+    assert shadow.encode_with_sentence_transformer("BAAI/bge-small-en-v1.5", ["a"]) == [[1.0, 0.0]]
+    assert calls == [{"model_name": "BAAI/bge-small-en-v1.5", "device": "cpu", "local_files_only": True}]
+
+
+def test_uncached_encoder_weights_fail_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import types
+
+    class FakeModel:
+        def __init__(self, model_name: str, **kwargs: object) -> None:
+            raise OSError("weights not cached")
+
+    fake = types.ModuleType("sentence_transformers")
+    fake.SentenceTransformer = FakeModel  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
+    with pytest.raises(shadow.ShadowUnavailable):
+        shadow.encode_with_sentence_transformer("BAAI/bge-base-en-v1.5", ["a"])
