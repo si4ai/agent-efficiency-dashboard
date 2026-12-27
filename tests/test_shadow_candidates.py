@@ -277,3 +277,46 @@ def test_input_builders_follow_training_layout(tmp_path: Path) -> None:
     assert "SUBJECT: [cli] handle empty input" in rework[0].text
     tasks = inputs.task_complexity_items(sessions)
     assert tasks and "kind: fix" in tasks[0].text and "scope: cli" in tasks[0].text
+
+
+def test_threshold_boundaries_pin_accept_gray_and_reject() -> None:
+    """kill a flipped high-threshold comparison on the binary profile bands."""
+    loaded = candidates.load_candidate("aed_semantic_thrash")
+    label = "semantic_thrash"
+    # precision: high 0.8, low 0.55, gray_fallback reject
+    assert candidates.profile_decision(loaded, {label: 0.8}, "precision") == "accept"
+    assert candidates.profile_decision(loaded, {label: 0.9}, "precision") == "accept"
+    assert candidates.profile_decision(loaded, {label: 0.799999}, "precision") == "reject"
+    assert candidates.profile_decision(loaded, {label: 0.55}, "precision") == "reject"
+    assert candidates.profile_decision(loaded, {label: 0.549999}, "precision") == "reject"
+    # balanced: high 0.65, low 0.4, gray_fallback undecided
+    assert candidates.profile_decision(loaded, {label: 0.65}, "balanced") == "accept"
+    assert candidates.profile_decision(loaded, {label: 0.649999}, "balanced") == "gray"
+    assert candidates.profile_decision(loaded, {label: 0.4}, "balanced") == "gray"
+    assert candidates.profile_decision(loaded, {label: 0.399999}, "balanced") == "reject"
+    # recall: high 0.55, low 0.25, gray_fallback accept
+    assert candidates.profile_decision(loaded, {label: 0.55}, "recall") == "accept"
+    assert candidates.profile_decision(loaded, {label: 0.549999}, "recall") == "accept"
+    assert candidates.profile_decision(loaded, {label: 0.25}, "recall") == "accept"
+    assert candidates.profile_decision(loaded, {label: 0.249999}, "recall") == "reject"
+
+
+def test_linear_logistic_raw_score_is_sigmoid_not_inverted() -> None:
+    """kill a score inversion that replaces sigmoid(z) with 1 - sigmoid(z)."""
+    import math
+
+    loaded = candidates.load_candidate("aed_semantic_thrash")
+    bias = float(loaded.head["biases"]["semantic_thrash"])
+    weights = [float(w) for w in loaded.head["weights"]["semantic_thrash"]]
+    zero = [0.0] * loaded.dims
+    expected_zero = 1.0 / (1.0 + math.exp(-bias))
+    got_zero = candidates.raw_scores(loaded, zero)["semantic_thrash"]
+    assert got_zero == pytest.approx(expected_zero, abs=1e-12)
+    assert got_zero < 0.5
+
+    vector = candidates.hash_projection([SAMPLE["aed_semantic_thrash"]], dims=loaded.dims)[0]
+    logit = bias + sum(w * float(x) for w, x in zip(weights, vector))
+    expected = 1.0 / (1.0 + math.exp(-logit)) if logit >= 0 else math.exp(logit) / (1.0 + math.exp(logit))
+    got = candidates.raw_scores(loaded, vector)["semantic_thrash"]
+    assert got == pytest.approx(expected, abs=1e-12)
+    assert got != pytest.approx(1.0 - expected, abs=1e-6)
