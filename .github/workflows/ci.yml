@@ -75,7 +75,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         repository: si4ai/.github
-        ref: f12898f0bbd9240281945838583a566658aa6c6e
+        ref: 346761020eac05711b38354000ab715bdab256a5
         path: .si4ai-github
         persist-credentials: false
     - name: select tests and plan jobs
@@ -238,7 +238,7 @@ jobs:
       keys: ${{ steps.merge.outputs.keys }}
     steps:
     - id: py312
-      uses: si4ai/.github/.github/actions/reuse-pass@f12898f0bbd9240281945838583a566658aa6c6e
+      uses: si4ai/.github/.github/actions/reuse-pass@346761020eac05711b38354000ab715bdab256a5
       with:
         jobs: pytest package pytest_windows pytest_linux_arm64
         python-version: '3.12'
@@ -253,21 +253,21 @@ jobs:
         python -m pip install tomli
         python -c "import pathlib,sys,sysconfig; sys.version_info<(3,11) and pathlib.Path(sysconfig.get_path('purelib'),'tomllib.py').write_text('from tomli import loads, load, TOMLDecodeError'+chr(10))"
     - id: py310
-      uses: si4ai/.github/.github/actions/reuse-pass@f12898f0bbd9240281945838583a566658aa6c6e
+      uses: si4ai/.github/.github/actions/reuse-pass@346761020eac05711b38354000ab715bdab256a5
       with:
         jobs: pytest_py310
         python-version: '3.10'
         input-hash: 'true'
         scope-mode: ${{ needs.select.outputs.scope_mode }}
     - id: py311
-      uses: si4ai/.github/.github/actions/reuse-pass@f12898f0bbd9240281945838583a566658aa6c6e
+      uses: si4ai/.github/.github/actions/reuse-pass@346761020eac05711b38354000ab715bdab256a5
       with:
         jobs: pytest_py311
         python-version: '3.11'
         input-hash: 'true'
         scope-mode: ${{ needs.select.outputs.scope_mode }}
     - id: py313
-      uses: si4ai/.github/.github/actions/reuse-pass@f12898f0bbd9240281945838583a566658aa6c6e
+      uses: si4ai/.github/.github/actions/reuse-pass@346761020eac05711b38354000ab715bdab256a5
       with:
         jobs: pytest_py313
         python-version: '3.13'
@@ -337,7 +337,7 @@ jobs:
         PY
     - id: reuse_key
       if: success()
-      uses: si4ai/.github/.github/actions/reuse-key@f12898f0bbd9240281945838583a566658aa6c6e
+      uses: si4ai/.github/.github/actions/reuse-key@346761020eac05711b38354000ab715bdab256a5
       with:
         job: pytest
         input-hash: 'true'
@@ -388,7 +388,7 @@ jobs:
         PY
     - id: reuse_key
       if: success()
-      uses: si4ai/.github/.github/actions/reuse-key@f12898f0bbd9240281945838583a566658aa6c6e
+      uses: si4ai/.github/.github/actions/reuse-key@346761020eac05711b38354000ab715bdab256a5
       with:
         job: pytest_py310
         input-hash: 'true'
@@ -437,7 +437,7 @@ jobs:
         PY
     - id: reuse_key
       if: success()
-      uses: si4ai/.github/.github/actions/reuse-key@f12898f0bbd9240281945838583a566658aa6c6e
+      uses: si4ai/.github/.github/actions/reuse-key@346761020eac05711b38354000ab715bdab256a5
       with:
         job: pytest_py311
         input-hash: 'true'
@@ -486,7 +486,7 @@ jobs:
         PY
     - id: reuse_key
       if: success()
-      uses: si4ai/.github/.github/actions/reuse-key@f12898f0bbd9240281945838583a566658aa6c6e
+      uses: si4ai/.github/.github/actions/reuse-key@346761020eac05711b38354000ab715bdab256a5
       with:
         job: pytest_py313
         input-hash: 'true'
@@ -502,7 +502,7 @@ jobs:
       && (needs.reuse.result != ''success'' || fromJSON(needs.reuse.outputs.passed || ''{}'').pytest_windows == '''')'
     permissions:
       contents: read
-    uses: si4ai/.github/.github/workflows/pytest_os.yml@f12898f0bbd9240281945838583a566658aa6c6e
+    uses: si4ai/.github/.github/workflows/pytest_os.yml@346761020eac05711b38354000ab715bdab256a5
     with:
       python_versions: ${{ inputs.python_versions || '["3.10", "3.13"]' }}
       install_cmd: pip install -e ".[dev]"
@@ -521,7 +521,7 @@ jobs:
       && (needs.reuse.result != ''success'' || fromJSON(needs.reuse.outputs.passed || ''{}'').pytest_linux_arm64 == '''')'
     permissions:
       contents: read
-    uses: si4ai/.github/.github/workflows/pytest_os.yml@f12898f0bbd9240281945838583a566658aa6c6e
+    uses: si4ai/.github/.github/workflows/pytest_os.yml@346761020eac05711b38354000ab715bdab256a5
     with:
       python_versions: ${{ inputs.python_versions || '["3.10", "3.13"]' }}
       install_cmd: pip install -e ".[dev]"
@@ -566,7 +566,7 @@ jobs:
         /tmp/aed-smoke/bin/aed render --help
     - id: reuse_key
       if: success()
-      uses: si4ai/.github/.github/actions/reuse-key@f12898f0bbd9240281945838583a566658aa6c6e
+      uses: si4ai/.github/.github/actions/reuse-key@346761020eac05711b38354000ab715bdab256a5
       with:
         job: package
         input-hash: 'true'
@@ -582,7 +582,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    uses: si4ai/.github/.github/workflows/hygiene.yml@f12898f0bbd9240281945838583a566658aa6c6e
+    uses: si4ai/.github/.github/workflows/hygiene.yml@346761020eac05711b38354000ab715bdab256a5
     with:
       strict: true
   hidden_code:
@@ -590,13 +590,13 @@ jobs:
     if: '!cancelled() && needs.select.result == ''success'' && contains(fromJSON(needs.select.outputs.plan || ''[]''), ''hidden_code'')'
     permissions:
       contents: read
-    uses: si4ai/.github/.github/workflows/hidden_code.yml@f12898f0bbd9240281945838583a566658aa6c6e
+    uses: si4ai/.github/.github/workflows/hidden_code.yml@346761020eac05711b38354000ab715bdab256a5
   pack:
     needs: select
     if: '!cancelled() && needs.select.result == ''success'' && contains(fromJSON(needs.select.outputs.plan || ''[]''), ''pack'')'
     permissions:
       contents: read
-    uses: si4ai/.github/.github/workflows/pack.yml@f12898f0bbd9240281945838583a566658aa6c6e
+    uses: si4ai/.github/.github/workflows/pack.yml@346761020eac05711b38354000ab715bdab256a5
     with:
       dist_name: agent-efficiency-dashboard
       cli: aed
@@ -611,14 +611,14 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    uses: si4ai/.github/.github/workflows/pr_text.yml@f12898f0bbd9240281945838583a566658aa6c6e
+    uses: si4ai/.github/.github/workflows/pr_text.yml@346761020eac05711b38354000ab715bdab256a5
   codeql_python:
     needs: select
     if: '!cancelled() && needs.select.result == ''success'' && contains(fromJSON(needs.select.outputs.plan || ''[]''), ''codeql_python'')'
     permissions:
       contents: read
       security-events: write
-    uses: si4ai/.github/.github/workflows/codeql.yml@f12898f0bbd9240281945838583a566658aa6c6e
+    uses: si4ai/.github/.github/workflows/codeql.yml@346761020eac05711b38354000ab715bdab256a5
     with:
       languages: '["python"]'
   codeql_actions:
@@ -627,7 +627,7 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: si4ai/.github/.github/workflows/codeql.yml@f12898f0bbd9240281945838583a566658aa6c6e
+    uses: si4ai/.github/.github/workflows/codeql.yml@346761020eac05711b38354000ab715bdab256a5
     with:
       languages: '["actions"]'
   actionlint:
@@ -681,7 +681,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         repository: si4ai/.github
-        ref: f12898f0bbd9240281945838583a566658aa6c6e
+        ref: 346761020eac05711b38354000ab715bdab256a5
         path: .si4ai-github
         persist-credentials: false
     - name: judge the plan
