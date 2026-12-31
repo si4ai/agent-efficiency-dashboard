@@ -16,6 +16,7 @@ from agent_efficiency_dashboard.cli.main import main
 PKG = Path(__file__).resolve().parents[1] / "src" / "agent_efficiency_dashboard"
 MODELS = PKG / "models"
 FIELDS = {"input_hash", "status_quo_decision", "classifier_pred", "confidence", "latency_ms"}
+PROMOTED_FIELDS = FIELDS | {"cycle_id", "model_backend"}
 NEW = tuple(candidates.CANDIDATES)
 HASH_NEW = tuple(name for name, spec in candidates.CANDIDATES.items() if spec.encoder == "hash")
 
@@ -215,7 +216,7 @@ def test_sessions_shadow_logs_candidates_without_changing_output(
         rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line]
         assert rows, name
         for row in rows:
-            assert set(row) == FIELDS
+            assert set(row) == (PROMOTED_FIELDS if name == "aed_rework_attribution" else FIELDS)
 
 
 def test_priors_shadow_logs_candidates_without_changing_output(
@@ -246,7 +247,7 @@ def test_priors_shadow_logs_candidates_without_changing_output(
         assert log.is_file(), name
         rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line]
         assert rows, name
-        assert set(rows[0]) == FIELDS
+        assert set(rows[0]) == (PROMOTED_FIELDS if name == "aed_priors_dup_conflict" else FIELDS)
 
 
 def test_missing_encoder_hints_for_dense_candidates_only(

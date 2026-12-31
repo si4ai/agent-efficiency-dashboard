@@ -436,3 +436,352 @@ def run_proxy_vs_outcome_shadow(
             "status-quo output is unchanged"
         )
     return hint
+
+
+
+# Promoted dense shadow champions with a zero-dependency CPU fallback.
+#
+# - aed_rework_attribution: cycle 3 dense champion (all-mpnet-base-v2 + linear head +
+#   Platt) in v0001/dense_cycle3.json. Fallback: the bundled cycle 1 CPU
+#   hash-projection head in v0001/ (unchanged).
+# - aed_priors_dup_conflict: cycle 5 blend, 0.8 * (bge-base-en-v1.5 pairwise
+#   logistic head + lexical features, Platt) + 0.2 * cycle 3 CPU, in
+#   v0001/dense_cycle5.json. Fallback: the bundled cycle 3 CPU hash-projection
+#   head in v0001/ (unchanged).
+#
+# Both stay shadow-only (allow_judge=False). Rows add cycle_id and model_backend
+# ("dense" or "cpu_fallback") so a reader can tell which artifact scored them.
+# The dense path needs optional sentence-transformers and locally cached weights;
+# when either is missing, or a pair text does not parse, the CPU artifact scores
+# the rows and a stderr hint says so. Status-quo output never changes.
+#
+# Precision-vs-recall: both are recall-biased pre-filters, so the recall profile
+# decides the label and its gray band falls back to accept (prefer false
+# positives over false negatives while in shadow).
+
+REWORK = "aed_rework_attribution"
+DUP_CONFLICT = "aed_priors_dup_conflict"
+REWORK_DENSE_ENCODER = "sentence-transformers/all-mpnet-base-v2"
+DUP_DENSE_ENCODER = "BAAI/bge-base-en-v1.5"
+DENSE_ARTIFACT_FILES = {REWORK: "dense_cycle3.json", DUP_CONFLICT: "dense_cycle5.json"}
+DENSE_CYCLE_IDS = {REWORK: "cycle_3", DUP_CONFLICT: "cycle_5"}
+CPU_CYCLE_IDS = {REWORK: "cycle_1_cpu", DUP_CONFLICT: "cycle_3_cpu"}
+DENSE_BACKEND = "dense"
+CPU_BACKEND = "cpu_fallback"
+
+REWORK_DENSE_SPEC = CandidateSpec(
+    REWORK, REWORK_DENSE_ENCODER, "linear_logistic", ("preventable_rework",),
+    "preventable_rework", "recall", "sessions",
+)
+DUP_DENSE_SPEC = CandidateSpec(
+    DUP_CONFLICT, DUP_DENSE_ENCODER, "linear_logistic", ("independent", "duplicate_or_conflict"),
+    "duplicate_or_conflict", "recall", "priors",
+)
+
+DENSE_FALLBACK_HINT = (
+    "shadow classifier {classifier}: dense encoder unavailable ({reason}); "
+    "scored with the zero-dependency {cpu_cycle} hash-projection artifact, "
+    "so rows are a CPU fallback (model_backend=cpu_fallback) and not the {dense_cycle} "
+    "dense champion; " + SHADOW_INSTALL_HINT + " to score the champion; "
+    "status-quo output is unchanged"
+)
+
+
+def load_dense_artifact(name: str) -> dict[str, Any]:
+    art = _read_json(bundled_version_dir(name) / DENSE_ARTIFACT_FILES[name])
+    if art.get("classifier") != name:
+        raise ValueError(f"unexpected dense artifact for {name}")
+    if art.get("allow_judge") is not False:
+        raise ValueError(f"dense artifact for {name} must keep allow_judge=False")
+    return art
+
+
+def _dense_loaded(name: str, art: dict[str, Any]) -> LoadedCandidate:
+    spec = REWORK_DENSE_SPEC if name == REWORK else DUP_DENSE_SPEC
+    return LoadedCandidate(spec, {}, None, art["profiles"], art)
+
+
+def _platt(p: float, slope: float, intercept: float) -> float:
+    return _sigmoid(slope * _logit(p) + intercept)
+
+
+def _dense_row(
+    loaded: LoadedCandidate,
+    item: ShadowItem,
+    positive_p: float,
+    per_item_ms: float,
+    cycle_id: str,
+    backend: str,
+) -> dict[str, Any]:
+    positive = loaded.spec.positive_label or ""
+    scores = {positive: positive_p}
+    decision = profile_decision(loaded, scores, loaded.spec.default_profile)
+    if decision == "accept":
+        label, confidence = positive, positive_p
+    else:
+        label = next((lab for lab in loaded.spec.labels if lab != positive), f"not_{positive}")
+        confidence = 1.0 - positive_p
+    return {
+        "input_hash": input_hash(item.text),
+        "status_quo_decision": item.status_quo_decision,
+        "classifier_pred": label,
+        "confidence": round(float(confidence), 6),
+        "latency_ms": round(per_item_ms, 3),
+        "cycle_id": cycle_id,
+        "model_backend": backend,
+    }
+
+
+def rework_dense_probability(art: dict[str, Any], vector: list[float]) -> float:
+    weights = [float(w) for w in art["weights"][0]]
+    if len(vector) != len(weights):
+        raise ValueError(f"expected feature dim {len(weights)}, got {len(vector)}")
+    raw = _sigmoid(float(art["biases"][0]) + sum(w * float(x) for w, x in zip(weights, vector)))
+    cal = art["calibration"]
+    return _platt(raw, float(cal["slope"]), float(cal["intercept"]))
+
+
+# cycle 5 pairwise lexical / structural features (pure stdlib port of the training code)
+_PAIR_RE = re.compile(r"RULE_A \(([^)]*)\): (.*)\nRULE_B \(([^)]*)\): (.*)\Z", re.S)
+_PAIR_TOK = re.compile(r"[a-z0-9_]+")
+_PAIR_NEG_WORDS = {"not", "never", "no", "none", "cannot", "cant", "don't", "dont", "without", "neither", "nor", "n't"}
+_PAIR_CONTRA = {"instead", "rather", "unlike", "versus", "vs", "however", "but", "except", "unless", "only"}
+_PAIR_STOP = set("a an the and or of to in on for with is are be by at as it its this that from into than then so if".split())
+_PAIR_NUM = re.compile(r"\d+(?:\.\d+)?")
+_PAIR_IDENT = re.compile(r"`([^`]+)`|\b([A-Za-z_][A-Za-z0-9]*_[A-Za-z0-9_]+)\b|\b([a-z]+[A-Z][A-Za-z0-9]*)\b")
+_PAIR_META = re.compile(
+    r"^\s*\"?\s*(name|description|avatar|avatarcolor|avatarshape|serverid|short-description|title)\"?\s*:",
+    re.I | re.M,
+)
+_PAIR_FEATS = re.compile(r"^FEATS: (.*)$", re.M)
+
+
+def split_pair_text(text: str) -> tuple[str, str, str, str]:
+    """return (kind_a, rule_a, kind_b, rule_b) from a dup/conflict pair text."""
+    match = _PAIR_RE.search(text)
+    if not match:
+        raise ValueError("dup/conflict pair text does not match the RULE_A/RULE_B layout")
+    return match.group(1), match.group(2), match.group(3), match.group(4)
+
+
+def _pair_chargrams(s: str, n: int) -> set[str]:
+    s = re.sub(r"\s+", " ", s.lower()).strip()
+    return {s[i:i + n] for i in range(max(0, len(s) - n + 1))}
+
+
+def _pair_jac(a: set[str], b: set[str]) -> float:
+    if not a and not b:
+        return 1.0
+    union = a | b
+    return len(a & b) / len(union) if union else 0.0
+
+
+def _pair_idents(s: str) -> set[str]:
+    out: set[str] = set()
+    for match in _PAIR_IDENT.finditer(s):
+        for group in match.groups():
+            if group:
+                out.add(group.lower())
+    return out
+
+
+def _pair_neg_count(tokens: list[str]) -> int:
+    return sum(1 for t in tokens if t in _PAIR_NEG_WORDS or t.endswith("n't"))
+
+
+def pair_lexical_features(text: str) -> dict[str, float]:
+    kind_a, a, kind_b, b = split_pair_text(text)
+    ta, tb = _PAIR_TOK.findall(a.lower()), _PAIR_TOK.findall(b.lower())
+    sa, sb = set(ta), set(tb)
+    f: dict[str, float] = {}
+    f["jac_tok"] = _pair_jac(sa, sb)
+    f["jac_content"] = _pair_jac(sa - _PAIR_STOP, sb - _PAIR_STOP)
+    f["jac_c3"] = _pair_jac(_pair_chargrams(a, 3), _pair_chargrams(b, 3))
+    f["jac_c4"] = _pair_jac(_pair_chargrams(a, 4), _pair_chargrams(b, 4))
+    la, lb = max(1, len(ta)), max(1, len(tb))
+    f["len_ratio"] = min(la, lb) / max(la, lb)
+    f["len_logdiff"] = abs(math.log(la) - math.log(lb))
+    f["len_min"] = math.log1p(min(la, lb))
+    na, nb = _pair_neg_count(ta), _pair_neg_count(tb)
+    f["neg_a"] = float(na > 0)
+    f["neg_b"] = float(nb > 0)
+    f["neg_mismatch"] = float((na > 0) != (nb > 0))
+    f["neg_both"] = float(na > 0 and nb > 0)
+    f["contra_diff"] = float(abs(len(set(ta) & _PAIR_CONTRA) - len(set(tb) & _PAIR_CONTRA)))
+    nums_a, nums_b = set(_PAIR_NUM.findall(a)), set(_PAIR_NUM.findall(b))
+    f["num_shared"] = float(len(nums_a & nums_b))
+    f["num_disjoint"] = float(bool(nums_a) and bool(nums_b) and not (nums_a & nums_b))
+    f["num_one_sided"] = float(bool(nums_a) != bool(nums_b))
+    ia, ib = _pair_idents(a), _pair_idents(b)
+    f["id_shared"] = float(len(ia & ib))
+    f["id_disjoint"] = float(bool(ia) and bool(ib) and not (ia & ib))
+    f["id_jac"] = _pair_jac(ia, ib)
+    f["same_kind"] = float(kind_a == kind_b)
+    meta_a, meta_b = bool(_PAIR_META.search(a)), bool(_PAIR_META.search(b))
+    f["meta_a"] = float(meta_a)
+    f["meta_b"] = float(meta_b)
+    f["meta_either"] = float(meta_a or meta_b)
+    f["short_either"] = float(min(la, lb) <= 4)
+    feats = _PAIR_FEATS.search(text)
+    for tag in feats.group(1).split() if feats else []:
+        f["tag_" + tag] = 1.0
+    return f
+
+
+def _mean(values: list[float]) -> float:
+    return sum(values) / len(values)
+
+
+def _std(values: list[float]) -> float:
+    mu = _mean(values)
+    return math.sqrt(sum((v - mu) ** 2 for v in values) / len(values))
+
+
+def dense_pair_stats(ea: list[float], eb: list[float]) -> list[float]:
+    """18 permutation-invariant pair statistics, in the cycle 5 training order."""
+    if len(ea) != len(eb) or not ea:
+        raise ValueError("pair embeddings must share a nonzero dimension")
+    diff = [abs(float(x) - float(y)) for x, y in zip(ea, eb)]
+    prod = [float(x) * float(y) for x, y in zip(ea, eb)]
+    cos = sum(prod)
+    l2 = math.sqrt(sum(d * d for d in diff))
+    return [
+        cos, l2,
+        _mean(diff), max(diff), min(diff), _std(diff),
+        _mean(prod), max(prod), min(prod), _std(prod),
+        *sorted(diff)[-8:],
+    ]
+
+
+def dup_dense_probability(
+    art: dict[str, Any],
+    text: str,
+    ea: list[float],
+    eb: list[float],
+    cpu_positive_p: float,
+) -> float:
+    lex = pair_lexical_features(text)
+    vocab = list(art["lexical_vocab"])
+    features = dense_pair_stats(ea, eb) + [float(lex.get(key, 0.0)) for key in vocab]
+    mu = [float(v) for v in art["standardize"]["mu"]]
+    sd = [float(v) for v in art["standardize"]["sd"]]
+    weights = [float(v) for v in art["model"]["w"]]
+    if not (len(features) == len(mu) == len(sd) == len(weights)):
+        raise ValueError("cycle 5 feature dimension mismatch")
+    z = float(art["model"]["b"]) + sum(
+        w * ((x - m) / s) for w, x, m, s in zip(weights, features, mu, sd)
+    )
+    p = _sigmoid(z)
+    if art["spec"].get("cal") == "platt":
+        slope, intercept = art["spec"]["platt"]
+        p = _platt(p, float(slope), float(intercept))
+    if art.get("kind") == "blend":
+        alpha = float(art["alpha_model"])
+        p = alpha * p + (1.0 - alpha) * cpu_positive_p
+    return p
+
+
+def _cpu_fallback_rows(name: str, items: list[ShadowItem]) -> list[dict[str, Any]]:
+    rows = score_candidate(name, items)
+    for row in rows:
+        row["cycle_id"] = CPU_CYCLE_IDS[name]
+        row["model_backend"] = CPU_BACKEND
+    return rows
+
+
+def _fallback_hint(name: str, reason: str) -> str:
+    return DENSE_FALLBACK_HINT.format(
+        classifier=name,
+        reason=reason,
+        cpu_cycle=CPU_CYCLE_IDS[name].replace("_", " "),
+        dense_cycle=DENSE_CYCLE_IDS[name].replace("_", " "),
+    )
+
+
+def _encode_dense(encoder: Any | None, model_name: str, texts: list[str]) -> list[list[float]]:
+    encode = encoder or (lambda batch: encode_with_sentence_transformer(model_name, batch))
+    vectors = encode(texts)
+    if len(vectors) != len(texts):
+        raise ValueError("encoder returned the wrong number of vectors")
+    return [[float(x) for x in vec] for vec in vectors]
+
+
+def score_promoted_shadow(
+    name: str,
+    items: list[ShadowItem],
+    *,
+    encoder: Any | None = None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """score rework_attribution or priors_dup_conflict with the dense champion.
+
+    Falls back to the bundled CPU artifact when the dense encoder is unavailable
+    or a pair cannot be scored densely. Returns (rows, hint); hint is set only
+    when the CPU fallback scored the rows.
+    """
+    if name not in DENSE_ARTIFACT_FILES:
+        raise ValueError(f"{name} has no promoted dense shadow artifact")
+    if not items:
+        return [], None
+    started = time.perf_counter()
+    try:
+        if name == REWORK:
+            art = load_dense_artifact(REWORK)
+            loaded = _dense_loaded(REWORK, art)
+            vectors = _encode_dense(encoder, REWORK_DENSE_ENCODER, [item.text for item in items])
+            probs = [rework_dense_probability(art, vector) for vector in vectors]
+        else:
+            art = load_dense_artifact(DUP_CONFLICT)
+            loaded = _dense_loaded(DUP_CONFLICT, art)
+            sides = [split_pair_text(item.text) for item in items]
+            encoded = _encode_dense(
+                encoder,
+                DUP_DENSE_ENCODER,
+                [side[1] for side in sides] + [side[3] for side in sides],
+            )
+            n = len(items)
+            cpu = load_candidate(DUP_CONFLICT)
+            cpu_vectors = hash_projection([item.text for item in items], dims=cpu.dims)
+            cpu_probs = [
+                float(calibrate(cpu, raw_scores(cpu, vec))["duplicate_or_conflict"]) for vec in cpu_vectors
+            ]
+            probs = [
+                dup_dense_probability(art, item.text, encoded[i], encoded[n + i], cpu_probs[i])
+                for i, item in enumerate(items)
+            ]
+    except ShadowUnavailable as exc:
+        return _cpu_fallback_rows(name, items), _fallback_hint(name, _reason(exc))
+    except (ValueError, KeyError, TypeError, IndexError, json.JSONDecodeError, OSError) as exc:
+        return _cpu_fallback_rows(name, items), _fallback_hint(name, f"{type(exc).__name__}: {exc}")
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    per_item = elapsed_ms / len(items)
+    rows = [
+        _dense_row(loaded, item, p, per_item, DENSE_CYCLE_IDS[name], DENSE_BACKEND)
+        for item, p in zip(items, probs)
+    ]
+    return rows, None
+
+
+def run_promoted_shadow(
+    *,
+    classifier: str,
+    items: list[ShadowItem],
+    log_path: Path,
+    encoder: Any | None = None,
+) -> str | None:
+    """append dense-champion or CPU-fallback shadow rows; return a hint on fallback or failure."""
+    if not items:
+        return no_items_hint(classifier)
+    try:
+        rows, hint = score_promoted_shadow(classifier, items, encoder=encoder)
+        if rows:
+            append_shadow_rows(log_path, rows)
+        else:
+            return no_items_hint(classifier)
+    except OSError as exc:
+        return f"could not write shadow log {log_path.name}: {exc}; status-quo output is unchanged"
+    except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        return (
+            f"shadow classifier {classifier} could not score bundled artifacts: {exc}; "
+            "status-quo output is unchanged"
+        )
+    return hint

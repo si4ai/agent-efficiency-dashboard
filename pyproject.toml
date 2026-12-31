@@ -19,7 +19,8 @@ dev = [
   "pytest-xdist>=3.5",
 ]
 # optional dense encoders for shadow classifiers (aed_priors_triage, aed_turn_steering,
-# aed_memory_decay, aed_cli_error_quality); same pins as the hybrid-classifier
+# aed_memory_decay, aed_cli_error_quality, aed_rework_attribution cycle 3,
+# aed_priors_dup_conflict cycle 5); same pins as the hybrid-classifier
 # sentence-transformers extra. Install: uv tool install "agent-efficiency-dashboard[shadow]"
 shadow = [
   "sentence-transformers>=3.0",
