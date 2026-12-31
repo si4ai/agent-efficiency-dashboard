@@ -1,0 +1,40 @@
+{
+  "allow_judge": false,
+  "calibration": "none",
+  "calibration_fit": "none",
+  "classifier": "aed_proxy_vs_outcome",
+  "cycle": "cycle_1_cpu",
+  "encoder": {
+    "device": "cpu",
+    "dims": 128,
+    "dtype": "float32",
+    "encoder_id": "hash-proj-v1",
+    "revision": "1",
+    "type": "hash_projection"
+  },
+  "files": {
+    "head.json": "025e6a66fa6d82cd200657d38c3a14929b293824082f9841ac5c3b67a4614588",
+    "profiles.json": "6057d9655634f54b46effa5a8d7dc57d6c1da722e03f4744834c3ddc1ccfff22"
+  },
+  "head": {
+    "epochs": 40,
+    "l2": 0.001,
+    "learning_rate": 0.05,
+    "type": "linear_logistic"
+  },
+  "head_type": "linear_logistic",
+  "labels": [
+    "proxy_rule"
+  ],
+  "manifest_sha256": "6e279d5c4a8333a8bb99daff2ce65b7f7d5da1d536672069a34eda1d03357f48",
+  "operating_profile": "recall",
+  "profiles": [
+    "balanced",
+    "precision",
+    "recall"
+  ],
+  "status": "candidate",
+  "task": "binary",
+  "trial_id": "grid-r0-t004-7ca16e",
+  "version": "v0001"
+}

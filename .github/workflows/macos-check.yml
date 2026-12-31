@@ -57,7 +57,7 @@ jobs:
     if: needs.check_needed.outputs.run == 'true'
     permissions:
       contents: read
-    uses: si4ai/.github/.github/workflows/pytest_os.yml@86c8d0199e066e45e4a4dea4524d9508fc7305a2
+    uses: si4ai/.github/.github/workflows/pytest_os.yml@f12898f0bbd9240281945838583a566658aa6c6e
     with:
       python_versions: '["3.10", "3.13"]'
       install_cmd: 'pip install -e ".[dev]"'
@@ -66,3 +66,4 @@ jobs:
       run_windows: false
       run_macos: true
       run_linux_arm64: false
+      defer_unavailable: true
