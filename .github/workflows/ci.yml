@@ -38,11 +38,14 @@ jobs:
       pull-requests: read
       statuses: read
       security-events: write
-    uses: si4ai/.github/.github/workflows/ci-core.yml@a6336c953417ae40c1e820d4443799dd1ff71011
+    uses: si4ai/.github/.github/workflows/ci-core.yml@6f06041db7f74c1a311e197264d35bad5e1e0bdb
     with:
       dist_name: agent-efficiency-dashboard
       cli: aed
       packages: agent_efficiency_dashboard
+      src: src
+      # pack.yml ran check_pack with strict: false for this repo (report only).
+      pack_strict: false
       suite: ${{ inputs.suite || 'auto' }}
       os_scope: ${{ inputs.os_scope || 'selected' }}
 
@@ -78,7 +81,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: si4ai/.github
-          ref: a6336c953417ae40c1e820d4443799dd1ff71011
+          ref: 6f06041db7f74c1a311e197264d35bad5e1e0bdb
           path: .si4ai-github
           persist-credentials: false
       - name: judge caller gate
