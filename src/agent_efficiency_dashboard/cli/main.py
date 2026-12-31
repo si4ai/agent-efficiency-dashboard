@@ -28,13 +28,17 @@ from agent_efficiency_dashboard.analysis.shadow_candidate_inputs import (
     dup_conflict_items,
     load_sessions,
     memory_decay_items,
+    proxy_vs_outcome_items,
     rework_items,
     semantic_thrash_items,
     skill_relevance_items,
     skill_summaries_from_config,
     task_complexity_items,
 )
-from agent_efficiency_dashboard.analysis.shadow_candidates import run_candidate_shadow
+from agent_efficiency_dashboard.analysis.shadow_candidates import (
+    run_candidate_shadow,
+    run_proxy_vs_outcome_shadow,
+)
 from agent_efficiency_dashboard.cli.usage import (
     COMMANDS,
     DESCRIPTIONS,
@@ -352,7 +356,7 @@ def build_parser() -> SelfDescribingParser:
         choices=("off", "shadow"),
         help=(
             "starter classifier rollout mode (default: off). shadow logs aed_priors_triage "
-            "plus the aed_priors_dup_conflict and aed_memory_decay candidates "
+            "plus the aed_priors_dup_conflict, aed_memory_decay and aed_proxy_vs_outcome candidates "
             "without changing findings. Rollout order is shadow -> active -> default; "
             "only off and shadow are available. The classifier is a recall-biased pre-filter: "
             "prefer false positives over missed anti-rules or replaceable prose."
@@ -653,6 +657,12 @@ def _run(args: argparse.Namespace) -> int:
                 )
                 if hint:
                     sys.stderr.write(hint + "\n")
+            hint = run_proxy_vs_outcome_shadow(
+                items=proxy_vs_outcome_items(statements),
+                log_path=default_shadow_path(data_dir, "aed_proxy_vs_outcome"),
+            )
+            if hint:
+                sys.stderr.write(hint + "\n")
         semantic = report.get("semantic_review", {})
         if semantic.get("status") == "error":
             sys.stderr.write(
