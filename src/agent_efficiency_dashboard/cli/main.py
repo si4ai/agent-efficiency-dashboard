@@ -37,6 +37,7 @@ from agent_efficiency_dashboard.analysis.shadow_candidate_inputs import (
 )
 from agent_efficiency_dashboard.analysis.shadow_candidates import (
     run_candidate_shadow,
+    run_promoted_shadow,
     run_proxy_vs_outcome_shadow,
 )
 from agent_efficiency_dashboard.cli.usage import (
@@ -646,8 +647,14 @@ def _run(args: argparse.Namespace) -> int:
             if hint:
                 sys.stderr.write(hint + "\n")
             findings = report.get("findings", [])
+            hint = run_promoted_shadow(
+                classifier="aed_priors_dup_conflict",
+                items=dup_conflict_items(statements, findings),
+                log_path=default_shadow_path(data_dir, "aed_priors_dup_conflict"),
+            )
+            if hint:
+                sys.stderr.write(hint + "\n")
             for name, items in (
-                ("aed_priors_dup_conflict", dup_conflict_items(statements, findings)),
                 ("aed_memory_decay", memory_decay_items(statements)),
             ):
                 hint = run_candidate_shadow(
@@ -725,7 +732,6 @@ def _run(args: argparse.Namespace) -> int:
                 ("aed_semantic_thrash", semantic_thrash_items(sessions)),
                 ("aed_skill_relevance", skill_relevance_items(sessions, skill_summaries_from_config(config))),
                 ("aed_cli_error_quality", cli_error_items(sessions)),
-                ("aed_rework_attribution", rework_items(sessions, collected)),
                 ("aed_task_complexity", task_complexity_items(sessions, collected)),
             ):
                 hint = run_candidate_shadow(
@@ -735,6 +741,13 @@ def _run(args: argparse.Namespace) -> int:
                 )
                 if hint:
                     sys.stderr.write(hint + "\n")
+            hint = run_promoted_shadow(
+                classifier="aed_rework_attribution",
+                items=rework_items(sessions, collected),
+                log_path=default_shadow_path(data_dir, "aed_rework_attribution"),
+            )
+            if hint:
+                sys.stderr.write(hint + "\n")
         return 0
 
     if args.command == "cost":

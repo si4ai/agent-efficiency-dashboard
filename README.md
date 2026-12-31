@@ -402,12 +402,12 @@ separate logs under `<data-dir>/shadow/<classifier>.jsonl` and never change outp
 
 | classifier | command | input | encoder | default profile | preferred error |
 | --- | --- | --- | --- | --- | --- |
-| `aed_priors_dup_conflict` | `aed priors-review` | statement pairs that share a content token (at most 400 pairs) | hash projection | recall | false positive |
+| `aed_priors_dup_conflict` | `aed priors-review` | statement pairs that share a content token (at most 400 pairs) | cycle 5: bge-base-en-v1.5 pairwise + cycle 3 CPU blend, or cycle 3 CPU hash projection fallback | recall | false positive |
 | `aed_memory_decay` | `aed priors-review` | prior, persona, memory and skill statements | bge-base-en-v1.5 | recall | false positive |
 | `aed_semantic_thrash` | `aed sessions` | 5-step work windows from transcripts | hash projection | recall | false positive |
 | `aed_skill_relevance` | `aed sessions` | skill loads with the preceding user prompt | hash projection | recall | false positive |
 | `aed_cli_error_quality` | `aed sessions` | failed tool results | bge-small-en-v1.5 | balanced | equal |
-| `aed_rework_attribution` | `aed sessions` | transcript records that carry `subject` and `files`, plus commit or PR titles in collected history | hash projection | recall | false positive |
+| `aed_rework_attribution` | `aed sessions` | transcript records that carry `subject` and `files`, plus commit or PR titles in collected history | cycle 3: all-mpnet-base-v2, or cycle 1 CPU hash projection fallback | recall | false positive |
 | `aed_task_complexity` | `aed sessions` | transcript records that carry `subject` and `files`, plus commit or PR titles in collected history | hash projection | balanced | equal |
 
 These candidates are pre-review filters: a false positive costs one extra review
@@ -490,12 +490,12 @@ runs only when a command is called with `--classifier-mode shadow` (default `off
 | --- | --- | --- | --- | --- | --- |
 | `aed_priors_triage` | shadow | `v0001` (cycle 2, bge-small head) | bge-small-en-v1.5 | `aed priors-review --classifier-mode shadow` | `--shadow-log PATH`, default `<data-dir>/shadow/aed_priors_triage.jsonl` |
 | `aed_turn_steering` | shadow | `v0001` (cycle 3, 0.5/0.5 bge-base + hash ensemble, locked threshold 0.25495) | bge-base-en-v1.5 + hash projection | `aed sessions --classifier-mode shadow` | `--shadow-log PATH`, default `<data-dir>/shadow/aed_turn_steering.jsonl` |
-| `aed_priors_dup_conflict` | shadow | `v0001` | hash projection | `aed priors-review --classifier-mode shadow` | `<data-dir>/shadow/aed_priors_dup_conflict.jsonl` |
+| `aed_priors_dup_conflict` | shadow | `v0001` (cycle 5 dense+CPU blend in `dense_cycle5.json`; cycle 3 CPU fallback in `v0001/`) | bge-base-en-v1.5 pairwise + cycle 3 CPU, or cycle 3 CPU hash projection when `sentence-transformers` is unavailable | `aed priors-review --classifier-mode shadow` | `<data-dir>/shadow/aed_priors_dup_conflict.jsonl` |
 | `aed_memory_decay` | shadow | `v0001` | bge-base-en-v1.5 | `aed priors-review --classifier-mode shadow` | `<data-dir>/shadow/aed_memory_decay.jsonl` |
 | `aed_semantic_thrash` | shadow | `v0001` | hash projection | `aed sessions --classifier-mode shadow` | `<data-dir>/shadow/aed_semantic_thrash.jsonl` |
 | `aed_skill_relevance` | shadow | `v0001` | hash projection | `aed sessions --classifier-mode shadow` | `<data-dir>/shadow/aed_skill_relevance.jsonl` |
 | `aed_cli_error_quality` | shadow | `v0001` | bge-small-en-v1.5 | `aed sessions --classifier-mode shadow` | `<data-dir>/shadow/aed_cli_error_quality.jsonl` |
-| `aed_rework_attribution` | shadow | `v0001` | hash projection | `aed sessions --classifier-mode shadow` | `<data-dir>/shadow/aed_rework_attribution.jsonl` |
+| `aed_rework_attribution` | shadow | `v0001` (cycle 3 dense champion in `dense_cycle3.json`; cycle 1 CPU fallback in `v0001/`) | all-mpnet-base-v2, or cycle 1 CPU hash projection when `sentence-transformers` is unavailable | `aed sessions --classifier-mode shadow` | `<data-dir>/shadow/aed_rework_attribution.jsonl` |
 | `aed_task_complexity` | shadow | `v0001` | hash projection | `aed sessions --classifier-mode shadow` | `<data-dir>/shadow/aed_task_complexity.jsonl` |
 | `aed_proxy_vs_outcome` | shadow | `v0001` (cycle 2 GPU champion; cycle 1 CPU fallback in `cpu_fallback/`) | bge-small-en-v1.5, or hash projection when `sentence-transformers` is unavailable | `aed priors-review --classifier-mode shadow` | `<data-dir>/shadow/aed_proxy_vs_outcome.jsonl` |
 
@@ -511,3 +511,24 @@ shadow rows; `aed_turn_steering` instead falls back to its stdlib `hash_champ`
 member and writes those rows, and the hint says the rows are a fallback.
 `aed_proxy_vs_outcome` falls back to its bundled `cpu_fallback/` hash-projection
 artifact and writes those rows, and the hint says the rows are a CPU fallback.
+
+`aed_rework_attribution` and `aed_priors_dup_conflict` follow the same fallback
+pattern. `aed_rework_attribution` scores with the cycle 3 dense champion
+(`all-mpnet-base-v2` head with platt calibration, `dense_cycle3.json`) when
+`sentence-transformers` and the cached weights load, else with the cycle 1 CPU
+hash-projection head. `aed_priors_dup_conflict` scores with the cycle 5 blend
+(0.8 x `bge-base-en-v1.5` pairwise head with lexical features and platt
+calibration + 0.2 x cycle 3 CPU, `dense_cycle5.json`) when the dense encoder
+loads, else with the cycle 3 CPU hash-projection head. Their rows add
+`cycle_id` (`cycle_3` or `cycle_1_cpu` for rework; `cycle_5` or `cycle_3_cpu`
+for dup/conflict) and `model_backend` (`dense` or `cpu_fallback`). A fallback
+prints a stderr hint and still writes rows.
+
+Operating profile for these two shadow classifiers: the latency budget is a few
+seconds per shadow run on CPU, so sub-millisecond latency is not a goal. The
+primary objective is quality: balanced micro-F1 0.8523 for rework cycle 3, and
+for dup/conflict cycle 5 pos-recall 0.91 and pos-F1 0.84 at the locked balanced
+threshold 0.48 (pos-recall 0.94 at the recall threshold 0.39). Runtime is the
+optional `shadow` extra plus locally cached encoder weights; without them the
+zero-dependency CPU fallback scores instead. Each dense artifact records this
+in its `operating_profile` block.
