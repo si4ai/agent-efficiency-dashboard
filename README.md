@@ -464,6 +464,22 @@ the exporter must keep the turn text on user records and the failure text on
 failed results. Lengths, flags, and exit codes are not substitutes for that text,
 because both classifiers were trained on the text itself.
 
+## continuous integration
+
+The ci workflow reads `ci/test-select.toml` to choose jobs and tests, and
+`ci/gate.toml` to plan the jobs that `ci_gate` requires. Source and test
+changes run on python 3.10 through 3.13. Changes to `README.md` run the
+classifier documentation test, and changes under `examples/` run the recipe
+tests. the core modules, ci configuration, and folds into `main` run the full
+suite. Python and workflow code scanning run as separate jobs.
+
+windows checks run for relevant changes into release branches. If an os
+runner is unavailable, the shared workflow defers that check to an off-peak
+daily run; a test failure on a started runner fails the gate. The macOS
+workflow runs daily at 11:20 UTC (3:20 AM PT), outside the blocking gate.
+Run a specific suite by dispatching the `ci` workflow, or choose an os by
+dispatching `pytest-os`. Run the full local suite with `pytest -n 1`.
+
 ## Classifiers
 
 Every classifier bundled in `aed` is a shadow candidate. None is live: no classifier
