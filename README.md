@@ -397,7 +397,7 @@ aed sessions --classifier-mode shadow --shadow-log ./shadow/aed_turn_steering.js
 
 Scoring the pinned embedding models needs optional `sentence-transformers`, provided by the `shadow` extra: `uv tool install "agent-efficiency-dashboard[shadow]"` (or `pip install "agent-efficiency-dashboard[shadow]"`). The extra pins `sentence-transformers>=3.0` and `torch>=2.1`, the same pins as the `hybrid-classifier` sentence-transformers extra. If that dependency is missing, the command prints a hint on stderr and leaves the status-quo output unchanged. `aed_turn_steering` is an ensemble of a dense `bge_base` member and a stdlib `hash_champ` member: when the dense encoder is missing or its weights are not cached locally, it falls back to scoring with `hash_champ` alone (same locked threshold), writes those rows, and prints a stderr hint saying the rows are a fallback. `aed_priors_triage` has no stdlib member, so it writes no rows and prints the hint. When a shadow classifier has 0 items to score, it prints a stderr hint and writes no empty log. `hybrid-classifier` is not a runtime dependency of `aed`.
 
-Shadow mode also scores the ready office card #1665 candidate classifiers. They write
+Shadow mode also scores the bundled candidate classifiers. They write
 separate logs under `<data-dir>/shadow/<classifier>.jsonl` and never change output:
 
 | classifier | command | input | encoder | default profile | preferred error |
@@ -417,7 +417,7 @@ uses its balanced profile because its recall profile flags most errors, and
 `aed_task_complexity` has no recall profile. dense-encoder candidates print a
 hint and skip their log when optional `sentence-transformers` is missing.
 
-`aed_proxy_vs_outcome` (office cards #1665 and #1686) scores each distinct prior,
+`aed_proxy_vs_outcome` scores each distinct prior,
 persona, memory, or skill statement from `aed priors-review --classifier-mode shadow`
 as `proxy_rule` or `outcome_rule` and logs to `<data-dir>/shadow/aed_proxy_vs_outcome.jsonl`.
 It bundles two artifacts under `models/aed_proxy_vs_outcome/v0001/`: the cycle 2
