@@ -239,3 +239,17 @@ def test_readme_lists_proxy_vs_outcome_shadow() -> None:
     assert "`aed_proxy_vs_outcome` | shadow" in section
     assert "cpu_fallback/" in section
     assert "is not bundled" not in readme
+
+
+def test_fallback_hints_do_not_duplicate_shadow_install_command() -> None:
+    def missing(_texts: list[str]):
+        raise ShadowUnavailable()
+
+    items = [ShadowItem(text="save 100 bytes and fewer runs", status_quo_decision="proxy_rule")]
+    _rows, proxy_hint = candidates.score_proxy_vs_outcome(items, encoder=missing)
+    assert proxy_hint is not None
+    assert proxy_hint.count(shadow.SHADOW_INSTALL_HINT) == 1
+
+    _trows, turn_hint = shadow.score_turn_steering_with_fallback(items, encoder=missing)
+    assert turn_hint is not None
+    assert turn_hint.count(shadow.SHADOW_INSTALL_HINT) == 1

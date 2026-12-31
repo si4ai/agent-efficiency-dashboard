@@ -68,10 +68,16 @@ def no_items_hint(classifier: str) -> str:
 
 def _reason(exc: "ShadowUnavailable") -> str:
     text = exc.hint
+    if text == MISSING_ENCODER_HINT:
+        return "sentence-transformers is not installed"
     suffix = "; status-quo output is unchanged"
     if text.endswith(suffix):
         text = text[: -len(suffix)]
-    return text
+    if SHADOW_INSTALL_HINT in text:
+        text = text.replace(SHADOW_INSTALL_HINT + " to score the pinned embedding model", "")
+        text = text.replace(SHADOW_INSTALL_HINT, "")
+        text = text.strip(" ;:.")
+    return text.strip() or "dense encoder unavailable"
 
 encoder_fn = Any
 
