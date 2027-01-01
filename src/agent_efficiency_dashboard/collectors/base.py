@@ -183,6 +183,28 @@ class RecordMapper:
                 )
 
 
+def read_collector_chunk(fh: Any, offset: int) -> tuple[int, bytes]:
+    """read from offset, skipping a line terminator appended after a consumed final record."""
+    previous = b"\n"
+    if offset > 0:
+        fh.seek(offset - 1)
+        previous = fh.read(1)
+    fh.seek(offset)
+    chunk = fh.read()
+    skipped = 0
+    if offset > 0 and previous != b"\n":
+        if chunk.startswith(b"\r\n"):
+            skipped = 2
+        elif chunk.startswith(b"\n"):
+            skipped = 1
+        elif chunk.startswith(b"\r"):
+            if chunk == b"\r":
+                # wait to see whether the writer also appends a newline.
+                return offset, b""
+            skipped = 1
+    return offset + skipped, chunk[skipped:]
+
+
 class CollectorAdapter(ABC):
     """Base adapter for all metric collectors."""
 

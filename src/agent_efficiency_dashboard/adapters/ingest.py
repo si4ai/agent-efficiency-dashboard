@@ -148,20 +148,60 @@ class NoOpIngestAdapter(BaseIngestAdapter):
 
 
 def complete_line_bytes(chunk: bytes) -> bytes:
-    """return the prefix of chunk that ends at the last newline.
-
-    a trailing fragment without a newline is an unfinished line and is left
-    for a later ingest pass.
-    """
+    """return the prefix of chunk that ends at the last newline."""
     if not chunk or chunk.endswith(b"\n"):
         return chunk
     end = chunk.rfind(b"\n")
     return chunk[: end + 1] if end >= 0 else b""
 
 
-def read_complete_text(path: Path) -> str:
-    """read a text source, excluding an unfinished trailing line."""
-    return complete_line_bytes(path.read_bytes()).decode("utf-8", errors="replace")
+def is_complete_json(text: str) -> bool:
+    """return True when text is a syntactically complete JSON value."""
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True
+
+
+def complete_record_bytes(chunk: bytes, is_complete: Callable[[str], bool]) -> bytes:
+    """exclude an unterminated final line only when that record is incomplete."""
+    prefix = complete_line_bytes(chunk)
+    if len(prefix) == len(chunk):
+        return chunk
+    tail = chunk[len(prefix) :].decode("utf-8", errors="replace")
+    return chunk if is_complete(tail) else prefix
+
+
+def csv_quotes_complete(text: str, delimiter: str = ",") -> bool:
+    """return True when every quoted CSV field is closed and properly terminated."""
+    state = "start"
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if state == "quoted":
+            if ch == '"':
+                if i + 1 < len(text) and text[i + 1] == '"':
+                    i += 1
+                else:
+                    state = "closed"
+        elif ch == delimiter:
+            state = "start"
+        elif ch in ("\r", "\n"):
+            state = "start"
+        elif state == "start" and ch == '"':
+            state = "quoted"
+        elif state == "closed":
+            return False
+        else:
+            state = "plain"
+        i += 1
+    return state != "quoted"
+
+
+def read_complete_text(path: Path, is_complete: Callable[[str], bool]) -> str:
+    """read a text source, including a complete final record without a newline."""
+    return complete_record_bytes(path.read_bytes(), is_complete).decode("utf-8", errors="replace")
 
 
 def prefix_digest(path: Path, upto: int) -> str:
@@ -232,7 +272,7 @@ class JsonlIngestAdapter(BaseIngestAdapter):
 
         with path.open("rb") as fh:
             fh.seek(start_offset)
-            raw_bytes = complete_line_bytes(fh.read())
+            raw_bytes = complete_record_bytes(fh.read(), is_complete_json)
         next_offset = start_offset + len(raw_bytes)
 
         for lineno, line in enumerate(raw_bytes.decode("utf-8", errors="replace").splitlines(), start=1):

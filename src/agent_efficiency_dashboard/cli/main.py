@@ -469,7 +469,7 @@ def build_parser() -> SelfDescribingParser:
 
     p_ing = add_cmd("ingest")
     p_ing.add_argument("--source", default=None, help="Run only one named [[ingest]] source from aed.toml.")
-    p_ing.add_argument("--type", default=None, choices=("github", "regex", "csv", "jsonl", "jsonl_map", "command"), help="Ad-hoc ingest adapter type.")
+    p_ing.add_argument("--type", default=None, choices=("github", "regex", "csv", "jsonl", "jsonl_map", "command"), help="Ad-hoc ingest adapter type. jsonl, jsonl_map, csv, and regex read complete final records without a trailing newline and hold incomplete final records for a later read.")
     p_ing.add_argument("--kind", default="outcome", choices=("outcome", "spend", "cli_event", "ci_run"), help="canonical record kind (default: outcome).")
     p_ing.add_argument("--path", default=None, help="input file path for regex, csv, jsonl, or jsonl_map adapters.")
     p_ing.add_argument("--pattern", default=None, help="named-group regex pattern for --type regex.")
