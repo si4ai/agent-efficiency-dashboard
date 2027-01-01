@@ -2,6 +2,8 @@
 
 Declarative agent efficiency and priors-review dashboard with a zero-skill CLI (`aed`).
 
+Bugs and requests: https://github.com/si4ai/agent-efficiency-dashboard/issues
+
 `aed` is **vendor- and agent-agnostic**: it works with any coding or
 operations agent that writes or exports JSON/JSONL transcripts, command logs,
 or markdown prompt, skill, and prior files. Nothing in `aed` depends on a
@@ -15,8 +17,6 @@ over time so inefficient or ineffective rules and bloated prose can be weeded
 out, prose rules can be replaced through the replacement ladder, and
 anti-rules can be surfaced. Each of these improves both agent token
 efficiency and outcome effectiveness, for cold and long-running agents alike.
-
-Bugs and requests: https://github.com/si4ai/agent-efficiency-dashboard/issues
 
 ## the problem
 
@@ -281,6 +281,29 @@ aed sessions --transcript ./transcripts/*.json --format mermaid
 aed sessions --idle-minutes 10 --livelock-repeats 4 --json
 ```
 
+## transcript input schema
+
+Transcript exporters (JSON or JSONL) should keep these fields so `aed sessions`, `aed cost`, and the shadow classifiers can measure rather than guess. `aed sessions` reports a `schema_diagnostics` block (and matching warnings) that names each missing or empty field, counts the affected records, and links here. Missing fields, genuinely empty fields, measured zeros, and no input at all are reported separately: an empty transcript is `no_input`, not a schema error, and a usage block whose token counts are all 0 is a measured zero.
+
+| field | where | accepted keys | used by |
+| --- | --- | --- | --- |
+| usage | model (assistant) turns | `usage` object with `input_tokens` (+ `cache_creation_input_tokens`, `cache_read_input_tokens`), `prompt_tokens` (+ `prompt_tokens_details.cached_tokens`), or explicit `uncached_input_tokens` / cache write / cache read fields | `aed sessions` cache idle rewrites and compaction cliffs, `aed cost` transcript spend |
+| turn text | user turns (`role` `user` or `human`, or type `user`) | `content`, `text`, `message.content`, or compact `txt`, `msg` | `aed_turn_steering`, `aed_skill_relevance` |
+| error text | failed tool results | `result`, `content`, `output`, `text`, or compact `err`, `error`, `stderr` (at least 8 characters) | `aed_cli_error_quality` |
+
+Minimal example (JSONL):
+
+```json
+{"role": "user", "txt": "please fix the failing test", "ts": "2026-12-31T00:00:00Z"}
+{"role": "assistant", "usage": {"input_tokens": 120, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 800}, "ts": "2026-12-31T00:00:01Z"}
+{"k": "use", "n": "shell", "role": "assistant", "input": {"command": "pytest -q"}, "ts": "2026-12-31T00:00:02Z"}
+{"k": "result", "n": "shell", "role": "tool", "exit": [1], "err": "FAILED tests/test_x.py::test_y - AssertionError", "ts": "2026-12-31T00:00:03Z"}
+```
+
+Compact exports may use the short keys `txt` or `msg` for turn text and `err`, `error`, or `stderr` for error text; lengths (`len`), flags, and exit codes are not substitutes. When usage is absent, `aed sessions` reports cache idle rewrites and compaction cliffs as `unavailable` rather than 0, and `aed cost` keeps token spend per outcome as N/A and adds the schema diagnostic. When only some model turns carry usage, the report shows partial usage coverage.
+
+`aed_rework_attribution` and `aed_task_complexity` also read collected PR and commit records from `<data-dir>/history.jsonl` (see [shadow inputs from transcripts and collected history](#shadow-inputs-from-transcripts-and-collected-history)).
+
 ## cost per verified outcome
 
 `aed cost` joins token and usage spend against verified outcomes (completed cards, merged PRs, and passed remeasures) and reports spend per outcome instead of a raw token count. It prints compact Markdown by default; `--json` (or `--format json`) prints deterministic JSON, and `--md` / `--format md` select Markdown explicitly.
@@ -385,8 +408,9 @@ They are shadow candidates, not promoted decision makers.
 
 Rollout order is shadow -> active -> default. This release implements stage 1 only:
 
-- `off` (default): status-quo heuristics decide, and no shadow log is written.
-- `shadow`: status-quo output stays the same, and each scored input appends one JSONL row with `input_hash`, `status_quo_decision`, `classifier_pred`, `confidence`, and `latency_ms`.
+- `shadow` (default): status-quo heuristics decide, and each scored input appends one JSONL row. Shadow logging is fail-open and non-blocking: a missing `[shadow]` extra, missing inputs, or a shadow runtime error never changes stdout or the exit code.
+- `off`: opt out with `--classifier-mode off`; no shadow log is written.
+- row fields: status-quo output stays the same, and each scored input appends one JSONL row with `input_hash`, `status_quo_decision`, `classifier_pred`, `confidence`, and `latency_ms`.
 
 ```
 aed priors-review --classifier-mode shadow --shadow-log ./shadow/aed_priors_triage.jsonl
@@ -418,7 +442,7 @@ uses its balanced profile because its recall profile flags most errors, and
 hint and skip their log when optional `sentence-transformers` is missing.
 
 `aed_proxy_vs_outcome` scores each distinct prior,
-persona, memory, or skill statement from `aed priors-review --classifier-mode shadow`
+persona, memory, or skill statement from `aed priors-review` (shadow by default)
 as `proxy_rule` or `outcome_rule` and logs to `<data-dir>/shadow/aed_proxy_vs_outcome.jsonl`.
 It bundles two artifacts under `models/aed_proxy_vs_outcome/v0001/`: the cycle 2
 GPU champion (`bge-small-en-v1.5` head with platt calibration, held-out micro-F1 0.75)
@@ -485,7 +509,7 @@ dispatching `pytest-os`. Run the full local suite with `pytest -n 1`.
 
 Every classifier bundled in `aed` is a shadow candidate. None is live: no classifier
 changes a finding, a session diagnostic, or any other `aed` output. Shadow scoring
-runs only when a command is called with `--classifier-mode shadow` (default `off`).
+runs by default (`--classifier-mode shadow`) and is disabled with `--classifier-mode off`.
 
 | classifier | mode | artifact | encoder | runs in | shadow log |
 | --- | --- | --- | --- | --- | --- |
