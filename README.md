@@ -475,8 +475,9 @@ suite. Python and workflow code scanning run as separate jobs.
 
 windows checks run for relevant changes into release branches. If an os
 runner is unavailable, the shared workflow defers that check to an off-peak
-daily run; a test failure on a started runner fails the gate. The macOS
-workflow runs daily at 11:20 UTC (3:20 AM PT), outside the blocking gate.
+daily run; a test failure on a started runner fails the gate. The daily
+`pytest-os` workflow runs windows, macOS, and linux arm64 checks at 10:00 UTC
+(2:00 AM PT), outside the blocking gate.
 Run a specific suite by dispatching the `ci` workflow, or choose an os by
 dispatching `pytest-os`. Run the full local suite with `pytest -n 1`.
 

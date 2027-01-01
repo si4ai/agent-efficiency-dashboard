@@ -1,6 +1,6 @@
 # manual and off-peak os-specific pytest workflow via si4ai/.github.
-# the daily schedule at 10:00 utc (2:00 am pt) catches deferred windows
-# and linux arm64 runs. macos has its separate daily macos-check workflow.
+# the daily schedule at 10:00 utc (2:00 am pt) catches deferred windows,
+# macos, and linux arm64 runs.
 # neither scheduled nor manual runs here are part of ci_gate.
 name: pytest-os
 on:
@@ -42,13 +42,14 @@ jobs:
   pytest_os:
     permissions:
       contents: read
-    uses: si4ai/.github/.github/workflows/pytest_os.yml@1478f5fba1318df9b1afee7d88f730fff1100219
+    uses: si4ai/.github/.github/workflows/pytest_os.yml@18991fb34b994b8f343caa91aa1754c360342a06
     with:
       python_versions: ${{ inputs.python_versions || '["3.10", "3.13"]' }}
       install_cmd: pip install -e ".[dev]"
       pytest_args: -n 1
+      daily_os_check: true
       force_full: ${{ github.event_name == 'schedule' || inputs.scope == 'full' }}
       run_windows: ${{ github.event_name == 'schedule' || inputs.os == 'all' || inputs.os == 'windows' }}
-      run_macos: ${{ github.event_name != 'schedule' && (inputs.os == 'all' || inputs.os == 'macos') }}
+      run_macos: ${{ github.event_name == 'schedule' || inputs.os == 'all' || inputs.os == 'macos' }}
       run_linux_arm64: ${{ github.event_name == 'schedule' || inputs.os == 'all' || inputs.os == 'linux_arm64' }}
       defer_unavailable: ${{ github.event_name == 'workflow_dispatch' && inputs.defer_unavailable || false }}
