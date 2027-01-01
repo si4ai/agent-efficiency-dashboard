@@ -153,7 +153,8 @@ def test_transcripts_without_usage_report_unavailable_and_count_idle_gaps(tmp_pa
     rep = analyze_sessions(_cfg(tmp_path), paths=[str(p)])
     assert rep["usage_turns"] == 0
     assert rep["idle_gaps_without_usage"] == 2
-    assert rep["flag_counts"]["cache_idle_rewrite"] == 0
+    assert rep["flag_counts"]["cache_idle_rewrite"] == "unavailable"
+    assert rep["flag_counts"]["compaction_cliff"] == "unavailable"
     assert any("no usage fields" in w for w in rep["warnings"])
 
 

@@ -16,6 +16,10 @@ from agent_efficiency_dashboard.analysis.drags import TopDragsAnalyzer
 from agent_efficiency_dashboard.analysis.entities import EntityReportBuilder
 from agent_efficiency_dashboard.analysis.priors_review import PriorsReviewAnalyzer, evaluate_retirement
 from agent_efficiency_dashboard.analysis.session_diagnostics import analyze_sessions
+from agent_efficiency_dashboard.analysis.transcript_schema import (
+    consolidate_shadow_hints,
+    optional_features_status,
+)
 from agent_efficiency_dashboard.analysis.shadow_classifiers import (
     collect_session_turns,
     default_shadow_path,
@@ -353,10 +357,10 @@ def build_parser() -> SelfDescribingParser:
     p_priors.add_argument("--out", default=None, help="Write rendered output to a file path.")
     p_priors.add_argument(
         "--classifier-mode",
-        default="off",
+        default="shadow",
         choices=("off", "shadow"),
         help=(
-            "starter classifier rollout mode (default: off). shadow logs aed_priors_triage "
+            "starter classifier rollout mode (default: shadow; fail-open and non-blocking, and --classifier-mode off disables shadow logging). shadow logs aed_priors_triage "
             "plus the aed_priors_dup_conflict, aed_memory_decay and aed_proxy_vs_outcome candidates "
             "without changing findings. Rollout order is shadow -> active -> default; "
             "only off and shadow are available. The classifier is a recall-biased pre-filter: "
@@ -387,10 +391,10 @@ def build_parser() -> SelfDescribingParser:
     p_ses.add_argument("--out", default=None, help="write rendered output to a file path.")
     p_ses.add_argument(
         "--classifier-mode",
-        default="off",
+        default="shadow",
         choices=("off", "shadow"),
         help=(
-            "starter classifier rollout mode (default: off). shadow logs aed_turn_steering "
+            "starter classifier rollout mode (default: shadow; fail-open and non-blocking, and --classifier-mode off disables shadow logging). shadow logs aed_turn_steering "
             "plus the aed_semantic_thrash, aed_skill_relevance, aed_cli_error_quality, "
             "aed_rework_attribution and aed_task_complexity candidates "
             "without changing session diagnostics. Rollout order is shadow -> active -> default; "
@@ -542,12 +546,17 @@ def _run(args: argparse.Namespace) -> int:
         )
         sessions = analyze_sessions(config, project=args.project)
         summary["sessions"] = sessions
+        status = optional_features_status(config)
+        if status:
+            summary["optional_features_status"] = status
         if _output_format(args) == "json":
             sys.stdout.write(JsonViewRenderer().render("brief", summary))
         else:
             text = AgentMarkdownRenderer().render("brief", summary)
             if sessions["sessions_scanned"]:
                 text = text.rstrip("\n") + "\n" + "\n".join(render_sessions_section(sessions)) + "\n"
+            if status:
+                text = text.rstrip("\n") + "\n- " + status + "\n"
             sys.stdout.write(text)
         return 0
 
@@ -619,7 +628,7 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "priors-review":
         since_dt = parse_time(args.since) if args.since else None
         statements: list[dict[str, Any]] = []
-        shadow_on = getattr(args, "classifier_mode", "off") == "shadow"
+        shadow_on = getattr(args, "classifier_mode", "shadow") == "shadow"
         report = PriorsReviewAnalyzer(config).analyze(
             history,
             agent_filter=args.agent,
@@ -638,37 +647,39 @@ def _run(args: argparse.Namespace) -> int:
             out = AgentMarkdownRenderer().render("priors-review", report)
         _write_or_print(out, args.out)
         if shadow_on:
-            log_path = Path(args.shadow_log).expanduser() if args.shadow_log else default_shadow_path(data_dir, "aed_priors_triage")
-            hint = run_shadow(
-                classifier="aed_priors_triage",
-                items=priors_shadow_items(statements, report.get("findings", [])),
-                log_path=log_path,
-            )
-            if hint:
-                sys.stderr.write(hint + "\n")
-            findings = report.get("findings", [])
-            hint = run_promoted_shadow(
-                classifier="aed_priors_dup_conflict",
-                items=dup_conflict_items(statements, findings),
-                log_path=default_shadow_path(data_dir, "aed_priors_dup_conflict"),
-            )
-            if hint:
-                sys.stderr.write(hint + "\n")
-            for name, items in (
-                ("aed_memory_decay", memory_decay_items(statements)),
-            ):
-                hint = run_candidate_shadow(
-                    classifier=name,
-                    items=items,
-                    log_path=default_shadow_path(data_dir, name),
+            hints: list[str | None] = []
+            try:
+                log_path = Path(args.shadow_log).expanduser() if args.shadow_log else default_shadow_path(data_dir, "aed_priors_triage")
+                hint = run_shadow(
+                    classifier="aed_priors_triage",
+                    items=priors_shadow_items(statements, report.get("findings", [])),
+                    log_path=log_path,
                 )
-                if hint:
-                    sys.stderr.write(hint + "\n")
-            hint = run_proxy_vs_outcome_shadow(
-                items=proxy_vs_outcome_items(statements),
-                log_path=default_shadow_path(data_dir, "aed_proxy_vs_outcome"),
-            )
-            if hint:
+                hints.append(hint)
+                findings = report.get("findings", [])
+                hint = run_promoted_shadow(
+                    classifier="aed_priors_dup_conflict",
+                    items=dup_conflict_items(statements, findings),
+                    log_path=default_shadow_path(data_dir, "aed_priors_dup_conflict"),
+                )
+                hints.append(hint)
+                for name, items in (
+                    ("aed_memory_decay", memory_decay_items(statements)),
+                ):
+                    hint = run_candidate_shadow(
+                        classifier=name,
+                        items=items,
+                        log_path=default_shadow_path(data_dir, name),
+                    )
+                    hints.append(hint)
+                hint = run_proxy_vs_outcome_shadow(
+                    items=proxy_vs_outcome_items(statements),
+                    log_path=default_shadow_path(data_dir, "aed_proxy_vs_outcome"),
+                )
+                hints.append(hint)
+            except Exception as exc:  # shadow logging is fail-open: never change output or exit code
+                hints.append(f"shadow logging skipped: {type(exc).__name__}: {exc}; status-quo output is unchanged")
+            for hint in consolidate_shadow_hints(hints):
                 sys.stderr.write(hint + "\n")
         semantic = report.get("semantic_review", {})
         if semantic.get("status") == "error":
@@ -709,44 +720,47 @@ def _run(args: argparse.Namespace) -> int:
         else:
             out = render_sessions_markdown(report, mermaid=fmt in ("mermaid", "markdown-mermaid"))
         _write_or_print(out, args.out)
-        if getattr(args, "classifier_mode", "off") == "shadow":
-            log_path = Path(args.shadow_log).expanduser() if args.shadow_log else default_shadow_path(data_dir, "aed_turn_steering")
-            hint = run_shadow(
-                classifier="aed_turn_steering",
-                items=collect_session_turns(
+        if getattr(args, "classifier_mode", "shadow") == "shadow":
+            hints = []
+            try:
+                log_path = Path(args.shadow_log).expanduser() if args.shadow_log else default_shadow_path(data_dir, "aed_turn_steering")
+                hint = run_shadow(
+                    classifier="aed_turn_steering",
+                    items=collect_session_turns(
+                        config,
+                        paths=list(args.transcript) or None,
+                        project=args.project,
+                    ),
+                    log_path=log_path,
+                )
+                hints.append(hint)
+                sessions = load_sessions(
                     config,
                     paths=list(args.transcript) or None,
                     project=args.project,
-                ),
-                log_path=log_path,
-            )
-            if hint:
-                sys.stderr.write(hint + "\n")
-            sessions = load_sessions(
-                config,
-                paths=list(args.transcript) or None,
-                project=args.project,
-            )
-            collected = collected_change_records(history, config, project=args.project)
-            for name, items in (
-                ("aed_semantic_thrash", semantic_thrash_items(sessions)),
-                ("aed_skill_relevance", skill_relevance_items(sessions, skill_summaries_from_config(config))),
-                ("aed_cli_error_quality", cli_error_items(sessions)),
-                ("aed_task_complexity", task_complexity_items(sessions, collected)),
-            ):
-                hint = run_candidate_shadow(
-                    classifier=name,
-                    items=items,
-                    log_path=default_shadow_path(data_dir, name),
                 )
-                if hint:
-                    sys.stderr.write(hint + "\n")
-            hint = run_promoted_shadow(
-                classifier="aed_rework_attribution",
-                items=rework_items(sessions, collected),
-                log_path=default_shadow_path(data_dir, "aed_rework_attribution"),
-            )
-            if hint:
+                collected = collected_change_records(history, config, project=args.project)
+                for name, items in (
+                    ("aed_semantic_thrash", semantic_thrash_items(sessions)),
+                    ("aed_skill_relevance", skill_relevance_items(sessions, skill_summaries_from_config(config))),
+                    ("aed_cli_error_quality", cli_error_items(sessions)),
+                    ("aed_task_complexity", task_complexity_items(sessions, collected)),
+                ):
+                    hint = run_candidate_shadow(
+                        classifier=name,
+                        items=items,
+                        log_path=default_shadow_path(data_dir, name),
+                    )
+                    hints.append(hint)
+                hint = run_promoted_shadow(
+                    classifier="aed_rework_attribution",
+                    items=rework_items(sessions, collected),
+                    log_path=default_shadow_path(data_dir, "aed_rework_attribution"),
+                )
+                hints.append(hint)
+            except Exception as exc:  # shadow logging is fail-open: never change output or exit code
+                hints.append(f"shadow logging skipped: {type(exc).__name__}: {exc}; status-quo output is unchanged")
+            for hint in consolidate_shadow_hints(hints):
                 sys.stderr.write(hint + "\n")
         return 0
 
@@ -785,6 +799,9 @@ def _run(args: argparse.Namespace) -> int:
             )
         sessions = analyze_sessions(config, project=args.project)
         payload["sessions"] = sessions
+        status = optional_features_status(config)
+        if status:
+            payload["optional_features_status"] = status
         fmt = _output_format(args)
         if fmt == "json":
             out = JsonViewRenderer().render("render", payload)
@@ -794,6 +811,8 @@ def _run(args: argparse.Namespace) -> int:
             out = MermaidReportRenderer().render("render", payload)
         if sessions["sessions_scanned"] and fmt != "json":
             out = out.rstrip("\n") + "\n" + "\n".join(render_sessions_section(sessions)) + "\n"
+        if status and fmt != "json":
+            out = out.rstrip("\n") + "\n- " + status + "\n"
         _write_or_print(out, args.out)
         return 0
 
