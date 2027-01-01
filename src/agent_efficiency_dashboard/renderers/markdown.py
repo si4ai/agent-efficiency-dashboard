@@ -100,6 +100,16 @@ class AgentMarkdownRenderer(ViewRenderer):
                     f"| {row['project']} | {row['metric']} | {row['n']} | {_fmt(row['total'], u)} "
                     f"| {_fmt(row['mean'], u)} | {_fmt(row['p95'], u)} |"
                 )
+        tel = data.get("cli_telemetry")
+        if tel:
+            ov = tel["overall"]
+            def _tpct(v: Any) -> str:
+                return f"{v * 100:.1f}%" if v is not None else "N/A"
+            lines.extend([
+                "", "## cli telemetry", "",
+                f"- events: {ov['total_events']} | adoption: {_tpct(ov['adoption_rate'])} | "
+                f"compression: {_tpct(ov['compression_ratio'])} | failure rate: {_tpct(ov['failure_rate'])}",
+            ])
         return "\n".join(lines) + "\n"
 
     def _render_diff(self, data: dict[str, Any]) -> str:
@@ -126,6 +136,29 @@ class AgentMarkdownRenderer(ViewRenderer):
             )
         if not data.get("rows"):
             lines.append("| (none) | - | 0 | 0 | - | - | - | insufficient_samples |")
+        gauge_rows = [r for r in data.get("rows", []) if r.get("aggregation") == "cumulative_gauge"]
+        if gauge_rows:
+            lines.append("")
+            lines.append("- spend_source: gauge_delta (cumulative_gauge rows report net window deltas, not summed snapshots)")
+        tdiff = data.get("cli_telemetry_diff")
+        if tdiff:
+            def _pct(v: Any) -> str:
+                return f"{v * 100:.1f}%" if v is not None else "N/A"
+            def _dpct(v: Any) -> str:
+                return f"{v * 100:+.1f}pp" if v is not None else "-"
+            b = tdiff["before"]
+            a = tdiff["after"]
+            d = tdiff["deltas"]
+            lines.extend([
+                "",
+                "## cli telemetry (diagnostic)",
+                "",
+                "| metric | before | after | delta |",
+                "|---|---:|---:|---:|",
+                f"| adoption rate | {_pct(b['adoption_rate'])} | {_pct(a['adoption_rate'])} | {_dpct(d['adoption_rate'])} |",
+                f"| compression (shown/raw) | {_pct(b['compression_ratio'])} | {_pct(a['compression_ratio'])} | {_dpct(d['compression_ratio'])} |",
+                f"| failure rate | {_pct(b['failure_rate'])} | {_pct(a['failure_rate'])} | {_dpct(d['failure_rate'])} |",
+            ])
         return "\n".join(lines) + "\n"
 
     def _render_drags(self, drags: list[dict[str, Any]], meta: dict[str, Any]) -> str:

@@ -19,9 +19,14 @@ from agent_efficiency_dashboard.domain.models import DIRECTIONS
 DEFAULT_DATA_DIR = ".aed-data"
 BUILTIN_TYPES = ("jsonl", "csv", "command", "transcripts", "command_logs")
 
-TOP_KEYS = {"data_dir", "defaults", "metrics", "collectors", "entities", "overall", "priors", "sessions"}
+TOP_KEYS = {"data_dir", "defaults", "metrics", "collectors", "entities", "overall", "priors", "sessions", "ingest", "telemetry", "adoption"}
 DEFAULTS_KEYS = {"regression_threshold_pct", "diff_window", "min_samples", "drag_limit"}
-METRIC_KEYS = {"direction", "unit", "regression_threshold_pct", "drag", "description"}
+METRIC_KEYS = {"direction", "unit", "regression_threshold_pct", "drag", "description", "aggregation"}
+AGGREGATION_MODES = ("event_sum", "cumulative_gauge")
+INGEST_KEYS = {"name", "type", "record_kind", "path", "pattern", "delimiter", "field_map", "defaults", "command", "project", "repo", "timeout_s", "output"}
+INGEST_TYPES = ("github", "regex", "csv", "jsonl", "jsonl_map", "command")
+TELEMETRY_KEYS = {"paths", "top_failures"}
+ADOPTION_KEYS = {"name", "preferred", "raw", "agent"}
 COLLECTOR_KEYS = {
     "name",
     "type",
@@ -243,6 +248,38 @@ class MetricDef:
     regression_threshold_pct: float | None = None
     drag: bool = True
     description: str = ""
+    aggregation: str = "event_sum"
+
+
+@dataclass(frozen=True)
+class IngestSourceConfig:
+    name: str
+    type: str
+    record_kind: str = "outcome"
+    path: str = ""
+    pattern: str = ""
+    delimiter: str = ","
+    field_map: dict[str, str] = field(default_factory=dict)
+    defaults: dict[str, Any] = field(default_factory=dict)
+    command: str = ""
+    project: str = "default"
+    repo: str = ""
+    timeout_s: float = 30.0
+    output: str = ""
+
+
+@dataclass(frozen=True)
+class TelemetryConfig:
+    paths: tuple[str, ...] = ()
+    top_failures: int = 10
+
+
+@dataclass(frozen=True)
+class AdoptionConfig:
+    name: str
+    preferred: tuple[str, ...] = ()
+    raw: tuple[str, ...] = ()
+    agent: str = ""
 
 
 @dataclass(frozen=True)
@@ -364,6 +401,9 @@ class Config:
     overall: tuple[OverallDef, ...] = ()
     priors: PriorsConfig = field(default_factory=PriorsConfig)
     sessions: SessionConfig = field(default_factory=SessionConfig)
+    ingest_sources: tuple[IngestSourceConfig, ...] = ()
+    telemetry: TelemetryConfig = field(default_factory=TelemetryConfig)
+    adoption: tuple[AdoptionConfig, ...] = ()
 
     def metric_def(self, name: str) -> MetricDef:
         return self.metrics.get(name, MetricDef(name=name))
@@ -826,6 +866,90 @@ def _parse_priors(raw: Any) -> PriorsConfig:
     )
 
 
+def _parse_ingest_sources(items: Any) -> tuple[IngestSourceConfig, ...]:
+    if not items:
+        return ()
+    if not isinstance(items, list):
+        raise ConfigError("'ingest' must be a list of tables ([[ingest]])")
+    out: list[IngestSourceConfig] = []
+    seen: set[str] = set()
+    for idx, raw in enumerate(items):
+        if not isinstance(raw, dict):
+            raise ConfigError(f"ingest[{idx}] must be a table")
+        _check_keys(raw, INGEST_KEYS, f"ingest[{idx}]")
+        name = str(raw.get("name", f"ingest-{idx + 1}")).strip()
+        if not name:
+            raise ConfigError(f"ingest[{idx}].name must be non-empty")
+        if name in seen:
+            raise ConfigError(f"duplicate ingest source name '{name}'")
+        seen.add(name)
+        itype = str(raw.get("type", "")).strip()
+        if itype not in INGEST_TYPES:
+            raise ConfigError(
+                f"invalid ingest type '{itype}' in ingest.{name}",
+                valid_options=INGEST_TYPES,
+            )
+        out.append(
+            IngestSourceConfig(
+                name=name,
+                type=itype,
+                record_kind=str(raw.get("record_kind", "outcome")),
+                path=str(raw.get("path", "")),
+                pattern=str(raw.get("pattern", "")),
+                delimiter=str(raw.get("delimiter", ",")),
+                field_map={str(k): str(v) for k, v in dict(raw.get("field_map", {})).items()},
+                defaults=dict(raw.get("defaults", {})),
+                command=str(raw.get("command", "")),
+                project=str(raw.get("project", "default")),
+                repo=str(raw.get("repo", "")),
+                timeout_s=float(raw.get("timeout_s", 30.0)),
+                output=str(raw.get("output", "")),
+            )
+        )
+    return tuple(out)
+
+
+def _parse_telemetry(raw: Any) -> TelemetryConfig:
+    if not raw:
+        return TelemetryConfig()
+    if not isinstance(raw, dict):
+        raise ConfigError("'telemetry' must be a table ([telemetry])")
+    _check_keys(raw, TELEMETRY_KEYS, "telemetry")
+    paths = _str_tuple(raw.get("paths"))
+    top_failures = int(raw.get("top_failures", 10))
+    if top_failures <= 0:
+        raise ConfigError("telemetry.top_failures must be > 0")
+    return TelemetryConfig(paths=paths, top_failures=top_failures)
+
+
+def _parse_adoption(items: Any) -> tuple[AdoptionConfig, ...]:
+    if not items:
+        return ()
+    if not isinstance(items, list):
+        raise ConfigError("'adoption' must be a list of tables ([[adoption]])")
+    out: list[AdoptionConfig] = []
+    seen: set[str] = set()
+    for idx, raw in enumerate(items):
+        if not isinstance(raw, dict):
+            raise ConfigError(f"adoption[{idx}] must be a table")
+        _check_keys(raw, ADOPTION_KEYS, f"adoption[{idx}]")
+        name = str(raw.get("name", "")).strip()
+        if not name:
+            raise ConfigError(f"adoption[{idx}] requires a non-empty 'name'")
+        if name in seen:
+            raise ConfigError(f"duplicate adoption group name '{name}'")
+        seen.add(name)
+        out.append(
+            AdoptionConfig(
+                name=name,
+                preferred=_str_tuple(raw.get("preferred")),
+                raw=_str_tuple(raw.get("raw")),
+                agent=str(raw.get("agent", "")),
+            )
+        )
+    return tuple(out)
+
+
 def load_config(
     config_path: Path | None,
     data_dir: Path,
@@ -870,6 +994,12 @@ def load_config(
                 f"invalid direction '{direction}' in metrics.{name}",
                 valid_options=DIRECTIONS,
             )
+        aggregation = str(mraw.get("aggregation", "event_sum"))
+        if aggregation not in AGGREGATION_MODES:
+            raise ConfigError(
+                f"invalid aggregation '{aggregation}' in metrics.{name}",
+                valid_options=AGGREGATION_MODES,
+            )
         metrics[str(name)] = MetricDef(
             name=str(name),
             direction=direction,
@@ -881,6 +1011,7 @@ def load_config(
             ),
             drag=bool(mraw.get("drag", True)),
             description=str(mraw.get("description", "")),
+            aggregation=aggregation,
         )
 
     collectors_raw = raw.get("collectors", [])
@@ -910,4 +1041,7 @@ def load_config(
         overall=_parse_overall(raw.get("overall")),
         priors=_parse_priors(raw.get("priors")),
         sessions=_parse_sessions(raw.get("sessions")),
+        ingest_sources=_parse_ingest_sources(raw.get("ingest")),
+        telemetry=_parse_telemetry(raw.get("telemetry")),
+        adoption=_parse_adoption(raw.get("adoption")),
     )

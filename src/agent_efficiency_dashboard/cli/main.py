@@ -10,7 +10,23 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from agent_efficiency_dashboard import __version__
+from agent_efficiency_dashboard.adapters.declarative_ingest import (
+    CommandIngestAdapter,
+    CsvIngestAdapter,
+    JsonlFieldMapIngestAdapter,
+    RegexLogIngestAdapter,
+)
+from agent_efficiency_dashboard.adapters.github_forge import GitHubForgeAdapter
+from agent_efficiency_dashboard.adapters.ingest import DedupeLedger, JsonlIngestAdapter, default_record_id
+from agent_efficiency_dashboard.analysis.cli_telemetry import (
+    AED_TELEMETRY_ENV,
+    AdoptionGroup,
+    compute_cli_telemetry_rollup,
+    load_cli_events,
+    render_cli_telemetry_markdown,
+)
 from agent_efficiency_dashboard.analysis.cost_per_outcome import compute_cost_per_outcome
+from agent_efficiency_dashboard.schemas.records import append_jsonl_records
 from agent_efficiency_dashboard.analysis.diff import BeforeAfterDiffAnalyzer
 from agent_efficiency_dashboard.analysis.drags import TopDragsAnalyzer
 from agent_efficiency_dashboard.analysis.entities import EntityReportBuilder
@@ -331,6 +347,12 @@ def build_parser() -> SelfDescribingParser:
     p_diff.add_argument("--since", default=None, help="ISO-8601 UTC split timestamp.")
     p_diff.add_argument("--window", default=None, help="Half-window duration around split (e.g. 24h, 7d).")
     p_diff.add_argument("--project", default=None, help="Filter to one project or agent.")
+    p_diff.add_argument(
+        "--aggregation",
+        default=None,
+        choices=("event_sum", "cumulative_gauge"),
+        help="override metric aggregation mode (event_sum or cumulative_gauge with reset handling).",
+    )
     _add_output_format_flags(p_diff, default="markdown", choices=TEXT_FORMATS)
 
     p_drags = add_cmd("drags")
@@ -416,7 +438,49 @@ def build_parser() -> SelfDescribingParser:
     p_cost.add_argument("--pr-metric", action="append", default=[], help="history metric that counts merged PRs (repeatable; default: merged_prs).")
     p_cost.add_argument("--remeasure-metric", action="append", default=[], help="history metric that counts passed remeasures (repeatable; default: passed_remeasures, remeasures_passed, remeasure_passed, remeasure_pass).")
     p_cost.add_argument("--no-transcripts", action="store_true", help="Do not fall back to transcript usage for spend when history has no spend points.")
+    p_cost.add_argument(
+        "--aggregation",
+        default=None,
+        choices=("event_sum", "cumulative_gauge"),
+        help="spend aggregation mode override (event_sum or cumulative_gauge with reset handling).",
+    )
+    p_cost.add_argument(
+        "--include-merged-prs",
+        action="store_true",
+        help="opt in to folding merged_prs into verified_outcomes (excluded by default as a diagnostic proxy).",
+    )
+    p_cost.add_argument(
+        "--no-estimate",
+        action="store_true",
+        help="disable deterministic token estimation fallback when transcripts have no raw usage fields.",
+    )
+    p_cost.add_argument(
+        "--chars-per-token",
+        type=float,
+        default=4.0,
+        help="characters per token for deterministic token estimation fallback (default: 4.0).",
+    )
     _add_output_format_flags(p_cost, default="markdown", choices=TEXT_FORMATS)
+
+    p_ing = add_cmd("ingest")
+    p_ing.add_argument("--source", default=None, help="Run only one named [[ingest]] source from aed.toml.")
+    p_ing.add_argument("--type", default=None, choices=("github", "regex", "csv", "jsonl", "jsonl_map", "command"), help="Ad-hoc ingest adapter type.")
+    p_ing.add_argument("--kind", default="outcome", choices=("outcome", "spend", "cli_event", "ci_run"), help="canonical record kind (default: outcome).")
+    p_ing.add_argument("--path", default=None, help="input file path for regex, csv, jsonl, or jsonl_map adapters.")
+    p_ing.add_argument("--pattern", default=None, help="named-group regex pattern for --type regex.")
+    p_ing.add_argument("--delimiter", default=",", help="delimiter for --type csv (default: ',').")
+    p_ing.add_argument("--command", dest="ingest_command", default=None, help="shell command emitting JSONL on stdout for --type command.")
+    p_ing.add_argument("--project", default="default", help="project name for ad-hoc ingest (default: default).")
+    p_ing.add_argument("--repo", default="", help="owner/repo for --type github.")
+    p_ing.add_argument("--output", default=None, help="optional output JSONL path (default: <data-dir>/<kind>s.jsonl).")
+    _add_output_format_flags(p_ing, default="markdown", choices=TEXT_FORMATS)
+
+    p_tel = add_cmd("telemetry")
+    p_tel.add_argument("--path", action="append", default=[], help="CLI telemetry JSONL path or glob (repeatable; also reads [telemetry].paths and AED_TELEMETRY_PATH).")
+    p_tel.add_argument("--since", default=None, help="only include events on or after ISO-8601 UTC timestamp.")
+    p_tel.add_argument("--agent", default=None, help="filter to one agent or project.")
+    p_tel.add_argument("--top-failures", type=int, default=None, help="number of top (command_family, exit_code) pairs to show.")
+    _add_output_format_flags(p_tel, default="markdown", choices=TEXT_FORMATS)
 
     p_exp = add_cmd("export")
     p_exp.add_argument("--out", default=None, help="Output path for latest.json (default: <data-dir>/latest.json).")
@@ -503,7 +567,7 @@ def _run(args: argparse.Namespace) -> int:
         _write_or_print(out, args.out)
         return 0
 
-    allow_missing = args.command in ("brief", "drags", "diff", "entities", "priors-review", "render", "export", "mark", "sessions", "cost")
+    allow_missing = args.command in ("brief", "drags", "diff", "entities", "priors-review", "render", "export", "mark", "sessions", "cost", "ingest", "telemetry")
     config = load_config(config_path, data_dir, known_types=registry.types(), allow_missing=allow_missing)
 
     if args.command == "refresh":
@@ -546,6 +610,25 @@ def _run(args: argparse.Namespace) -> int:
         )
         sessions = analyze_sessions(config, project=args.project)
         summary["sessions"] = sessions
+        t_paths = list(config.telemetry.paths)
+        default_cli_file = data_dir / "cli_events.jsonl"
+        if default_cli_file.exists():
+            t_paths.append(str(default_cli_file))
+        cli_events, cli_dupes, cli_warns = load_cli_events(
+            t_paths, agent=args.project, include_env=bool(t_paths)
+        )
+        if cli_events:
+            groups = [
+                AdoptionGroup(name=g.name, preferred=g.preferred, raw=g.raw, agent=g.agent)
+                for g in config.adoption
+            ]
+            summary["cli_telemetry"] = compute_cli_telemetry_rollup(
+                cli_events,
+                groups,
+                top_failures=config.telemetry.top_failures,
+                skipped_duplicates=cli_dupes,
+                warnings=cli_warns,
+            )
         status = optional_features_status(config)
         if status:
             summary["optional_features_status"] = status
@@ -764,6 +847,190 @@ def _run(args: argparse.Namespace) -> int:
                 sys.stderr.write(hint + "\n")
         return 0
 
+    if args.command == "telemetry":
+        since_dt = parse_time(args.since) if args.since else None
+        t_paths = list(args.path) + list(config.telemetry.paths)
+        default_cli_file = data_dir / "cli_events.jsonl"
+        if default_cli_file.exists():
+            t_paths.append(str(default_cli_file))
+        events, skipped_dupes, warns = load_cli_events(
+            t_paths, since=since_dt, agent=args.agent, include_env=True
+        )
+        groups = [
+            AdoptionGroup(name=g.name, preferred=g.preferred, raw=g.raw, agent=g.agent)
+            for g in config.adoption
+        ]
+        top_n = args.top_failures or config.telemetry.top_failures
+        rollup = compute_cli_telemetry_rollup(
+            events,
+            groups,
+            top_failures=top_n,
+            skipped_duplicates=skipped_dupes,
+            warnings=warns,
+        )
+        if _output_format(args) == "json":
+            sys.stdout.write(JsonViewRenderer().render("telemetry", rollup))
+        else:
+            sys.stdout.write(render_cli_telemetry_markdown(rollup))
+        return 0
+
+    if args.command == "ingest":
+        from agent_efficiency_dashboard.config import IngestSourceConfig
+
+        state_path = data_dir / "ingest_state.json"
+        ingest_state: dict[str, dict[str, Any]] = {}
+        if state_path.exists():
+            try:
+                ingest_state = json.loads(state_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                ingest_state = {}
+
+        sources: list[IngestSourceConfig] = []
+        if args.type:
+            sources.append(
+                IngestSourceConfig(
+                    name=f"cli-{args.type}",
+                    type=args.type,
+                    record_kind=args.kind,
+                    path=args.path or "",
+                    pattern=args.pattern or "",
+                    delimiter=args.delimiter,
+                    command=args.ingest_command or "",
+                    project=args.project,
+                    repo=args.repo,
+                    output=args.output or "",
+                )
+            )
+        else:
+            sources = list(config.ingest_sources)
+            if args.source:
+                sources = [s for s in sources if s.name == args.source]
+                if not sources:
+                    raise CliError(
+                        f"unknown ingest source '{args.source}'",
+                        valid_options=tuple(s.name for s in config.ingest_sources),
+                        command="ingest",
+                    )
+
+        per_source: list[dict[str, Any]] = []
+        total_added = 0
+        total_dupes = 0
+        total_errors = 0
+        for src in sources:
+            cursor = ingest_state.get(src.name)
+            defaults = dict(src.defaults)
+            if src.project and "project" not in defaults and src.record_kind in ("outcome", "spend", "ci_run"):
+                defaults["project"] = src.project
+            out_name = src.output or f"{src.record_kind}s.jsonl"
+            out_path = Path(out_name) if Path(out_name).is_absolute() else (data_dir / out_name)
+
+            if src.type == "github":
+                adapter = GitHubForgeAdapter(repo=src.repo or src.project)
+                ledger = DedupeLedger(cursor)
+                if src.record_kind == "ci_run":
+                    batch = adapter.fetch_ci_runs(src.project, cursor=cursor)
+                    new_recs, skipped = ledger.filter_new(batch.records, default_record_id)
+                else:
+                    prs = adapter.fetch_pull_requests(src.project, cursor=cursor)
+                    rels = adapter.fetch_releases(src.project, cursor=prs.cursor)
+                    issues = adapter.fetch_issues(src.project, cursor=rels.cursor)
+                    combined = list(prs.records) + list(rels.records) + list(issues.records)
+                    new_recs, skipped = ledger.filter_new(combined, default_record_id)
+                    batch = issues
+                added = append_jsonl_records(out_path, new_recs)
+                next_cur = dict(batch.cursor)
+                next_cur["seen_ids"] = ledger.to_cursor()["seen_ids"]
+                ingest_state[src.name] = next_cur
+                parse_errors = 0
+                warns = list(batch.warnings)
+            else:
+                if src.type == "regex":
+                    ing = RegexLogIngestAdapter(
+                        pattern=src.pattern,
+                        record_kind=src.record_kind,
+                        field_map=src.field_map,
+                        defaults=defaults,
+                    )
+                    target: str | Path = src.path
+                elif src.type == "csv":
+                    ing = CsvIngestAdapter(
+                        record_kind=src.record_kind,
+                        delimiter=src.delimiter,
+                        field_map=src.field_map,
+                        defaults=defaults,
+                    )
+                    target = src.path
+                elif src.type == "jsonl_map":
+                    ing = JsonlFieldMapIngestAdapter(
+                        record_kind=src.record_kind,
+                        field_map=src.field_map,
+                        defaults=defaults,
+                    )
+                    target = src.path
+                elif src.type == "command":
+                    ing = CommandIngestAdapter(
+                        record_kind=src.record_kind,
+                        field_map=src.field_map,
+                        defaults=defaults,
+                        timeout_s=src.timeout_s,
+                    )
+                    target = src.command
+                else:
+                    ing = JsonlIngestAdapter(record_kind=src.record_kind)
+                    target = src.path
+                res = ing.ingest(target, cursor=cursor)
+                added = append_jsonl_records(out_path, res.records)
+                ingest_state[src.name] = res.cursor
+                skipped = res.skipped_duplicates
+                parse_errors = res.parse_errors
+                warns = list(res.warnings)
+
+            total_added += added
+            total_dupes += skipped
+            total_errors += parse_errors
+            per_source.append(
+                {
+                    "name": src.name,
+                    "type": src.type,
+                    "record_kind": src.record_kind,
+                    "added": added,
+                    "skipped_duplicates": skipped,
+                    "parse_errors": parse_errors,
+                    "output": str(out_path),
+                    "warnings": warns,
+                }
+            )
+
+        data_dir.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(
+            json.dumps(ingest_state, indent=2, sort_keys=True, ensure_ascii=True) + "\n",
+            encoding="utf-8",
+        )
+        payload = {
+            "sources_run": len(sources),
+            "records_added": total_added,
+            "skipped_duplicates": total_dupes,
+            "parse_errors": total_errors,
+            "per_source": per_source,
+        }
+        if _output_format(args) == "json":
+            sys.stdout.write(JsonViewRenderer().render("ingest", payload))
+        else:
+            lines = [
+                "# ingest summary",
+                "",
+                f"- sources run: {len(sources)}",
+                f"- records added: {total_added} (duplicates skipped: {total_dupes}, parse errors: {total_errors})",
+            ]
+            if per_source:
+                lines.extend(["", "| source | type | kind | added | dupes | errors |", "|---|---|---|---:|---:|---:|"])
+                for row in per_source:
+                    lines.append(
+                        f"| {row['name']} | {row['type']} | {row['record_kind']} | {row['added']} | {row['skipped_duplicates']} | {row['parse_errors']} |"
+                    )
+            sys.stdout.write("\n".join(lines) + "\n")
+        return 0
+
     if args.command == "cost":
         since_dt = parse_time(args.since) if args.since else None
         report = compute_cost_per_outcome(
@@ -776,6 +1043,10 @@ def _run(args: argparse.Namespace) -> int:
             pr_metrics=args.pr_metric,
             remeasure_metrics=args.remeasure_metric,
             transcripts=not args.no_transcripts,
+            aggregation=args.aggregation,
+            include_merged_prs=args.include_merged_prs,
+            estimate_tokens=not args.no_estimate,
+            chars_per_token=args.chars_per_token,
         )
         if _output_format(args) == "json":
             sys.stdout.write(JsonViewRenderer().render("cost", report))
@@ -799,6 +1070,25 @@ def _run(args: argparse.Namespace) -> int:
             )
         sessions = analyze_sessions(config, project=args.project)
         payload["sessions"] = sessions
+        t_paths = list(config.telemetry.paths)
+        default_cli_file = data_dir / "cli_events.jsonl"
+        if default_cli_file.exists():
+            t_paths.append(str(default_cli_file))
+        cli_events, cli_dupes, cli_warns = load_cli_events(
+            t_paths, agent=args.project, include_env=bool(t_paths)
+        )
+        if cli_events:
+            groups = [
+                AdoptionGroup(name=g.name, preferred=g.preferred, raw=g.raw, agent=g.agent)
+                for g in config.adoption
+            ]
+            payload["cli_telemetry"] = compute_cli_telemetry_rollup(
+                cli_events,
+                groups,
+                top_failures=config.telemetry.top_failures,
+                skipped_duplicates=cli_dupes,
+                warnings=cli_warns,
+            )
         status = optional_features_status(config)
         if status:
             payload["optional_features_status"] = status

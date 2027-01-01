@@ -148,8 +148,10 @@ class NoOpForgeAdapter(BaseForgeAdapter):
 
 
 def build_forge_registry() -> AdapterRegistry[ForgeAdapter]:
+    from agent_efficiency_dashboard.adapters.github_forge import GitHubForgeAdapter
+
     return AdapterRegistry(
         kind="forge",
         entry_point_group=FORGE_ENTRY_POINT_GROUP,
-        builtins={"noop": NoOpForgeAdapter},
+        builtins={"noop": NoOpForgeAdapter, "github": GitHubForgeAdapter},
     )

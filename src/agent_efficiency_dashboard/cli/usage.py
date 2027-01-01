@@ -19,6 +19,8 @@ COMMANDS = (
     "export",
     "sessions",
     "cost",
+    "ingest",
+    "telemetry",
 )
 
 PRECEDENCE_NOTE = (
@@ -54,17 +56,39 @@ DESCRIPTIONS = {
         "discovery settings: a false positive costs one review line, a false negative hides token burn."
     ),
     "cost": (
-        "cost per verified outcome: join token and usage spend against completed cards, merged PRs and "
-        "passed remeasures, and show spend per outcome (per completed card, per merged PR, per passed "
-        "remeasure, and per combined verified outcome), in total and by project. Spend comes from "
-        "history points whose metric is a spend metric (--spend-metric), or else from transcript usage "
-        "weighted like aed sessions. Outcomes are history points whose metric names a verified outcome "
-        "(--card-metric, --pr-metric, --remeasure-metric). A cost is N/A (null in JSON) when spend is "
-        "missing, when an outcome kind was never recorded, or when its count is zero; status says which."
+        "cost per verified outcome: join spend against verified outcomes in total and by project. "
+        "supports event_sum (default) and cumulative_gauge (--aggregation cumulative_gauge, with reset "
+        "handling) plus deterministic token estimation when raw transcript usage is absent "
+        "(labeled spend_source: measured | gauge_delta | estimated). Excludes merged_prs from "
+        "verified_outcomes by default (diagnostic row only; pass --include-merged-prs to opt in). "
+        "reports 3-leg cycle time when outcomes.jsonl stage timestamps are present."
+    ),
+    "ingest": (
+        "deterministic ingest of external sources into canonical aed JSONL records (outcome, spend, "
+        "cli_event, ci_run) with cursoring and ID deduplication. Supports configured [[ingest]] sources "
+        "or ad-hoc --type (github, regex, csv, jsonl, jsonl_map, command)."
+    ),
+    "telemetry": (
+        "out-of-band CLI telemetry JSONL rollup across one or more host paths (globs, [telemetry].paths, "
+        "and AED_TELEMETRY_PATH). Reports [[adoption]] preferred-vs-raw rates, shown_bytes/raw_bytes "
+        "compression, and top (command_family, exit_code) failures."
     ),
 }
 
 EXAMPLES = {
+    "ingest": (
+        "examples:\n"
+        "  aed ingest\n"
+        "  aed ingest --type csv --kind outcome --path outcomes.csv --project demo\n"
+        "  aed ingest --type regex --kind outcome --path app.log --pattern '(?P<ts>\\S+) (?P<id>\\S+) (?P<kind>\\S+)'\n"
+        "  aed ingest --type github --repo owner/repo --project demo --json"
+    ),
+    "telemetry": (
+        "examples:\n"
+        "  aed telemetry\n"
+        "  aed telemetry --path '/var/log/cli/*.jsonl' --json\n"
+        "  AED_TELEMETRY_PATH=/tmp/cli_events.jsonl aed telemetry"
+    ),
     "init": (
         "examples:\n"
         "  aed init\n"

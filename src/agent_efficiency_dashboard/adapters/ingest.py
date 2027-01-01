@@ -203,8 +203,22 @@ class JsonlIngestAdapter(BaseIngestAdapter):
 
 
 def build_ingest_registry() -> AdapterRegistry[IngestAdapter]:
+    from agent_efficiency_dashboard.adapters.declarative_ingest import (
+        CommandIngestAdapter,
+        CsvIngestAdapter,
+        JsonlFieldMapIngestAdapter,
+        RegexLogIngestAdapter,
+    )
+
     return AdapterRegistry(
         kind="ingest",
         entry_point_group=INGEST_ENTRY_POINT_GROUP,
-        builtins={"noop": NoOpIngestAdapter, "jsonl": JsonlIngestAdapter},
+        builtins={
+            "noop": NoOpIngestAdapter,
+            "jsonl": JsonlIngestAdapter,
+            "regex": RegexLogIngestAdapter,
+            "csv": CsvIngestAdapter,
+            "jsonl_map": JsonlFieldMapIngestAdapter,
+            "command": CommandIngestAdapter,
+        },
     )

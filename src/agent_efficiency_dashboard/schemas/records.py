@@ -415,6 +415,7 @@ class CliEventRecord:
     raw_bytes: int = 0
     shown_bytes: int = 0
     host: str = ""
+    tool_version: str = ""
     dims: dict[str, str] = field(default_factory=dict)
 
     RECORD_KIND = "cli_event"
@@ -444,6 +445,8 @@ class CliEventRecord:
             "shown_bytes": int(self.shown_bytes),
             "host": self.host,
         }
+        if self.tool_version:
+            out["tool_version"] = self.tool_version
         if self.dims:
             out["dims"] = dict(self.dims)
         return out
@@ -460,6 +463,7 @@ class CliEventRecord:
             raw_bytes=_opt_int(data, "raw_bytes") or 0,
             shown_bytes=_opt_int(data, "shown_bytes") or 0,
             host=_opt_str(data, "host"),
+            tool_version=_opt_str(data, "tool_version"),
             dims=_dims(data),
         )
 
