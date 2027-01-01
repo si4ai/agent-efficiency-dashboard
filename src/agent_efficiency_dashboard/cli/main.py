@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shlex
 import sys
@@ -902,7 +903,7 @@ def _run(args: argparse.Namespace) -> int:
         if args.type:
             sources.append(
                 IngestSourceConfig(
-                    name=f"cli-{args.type}",
+                    name=_adhoc_cursor_name(args.type, args.path, args.ingest_command, args.repo),
                     type=args.type,
                     record_kind=args.kind,
                     path=args.path or "",
@@ -1265,6 +1266,27 @@ def _check_output_format_early(parser: argparse.ArgumentParser, argv: list[str] 
         for action in relaxed:
             action.required = True
     _check_output_format(args)
+
+
+
+def _adhoc_cursor_name(
+    ingest_type: str,
+    path: str | None,
+    command: str | None,
+    repo: str | None,
+) -> str:
+    """stable ad-hoc ingest cursor key, isolated per resolved source."""
+    identity = ""
+    if ingest_type in ("jsonl", "jsonl_map", "csv", "regex") and path:
+        identity = str(Path(path).expanduser().resolve())
+    elif ingest_type == "command" and command:
+        identity = command
+    elif ingest_type == "github" and repo:
+        identity = repo
+    if not identity:
+        return f"cli-{ingest_type}"
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
+    return f"cli-{ingest_type}-{digest}"
 
 
 def main(argv: Sequence[str] | None = None) -> int:

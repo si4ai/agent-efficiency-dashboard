@@ -8,6 +8,7 @@ DedupeLedger cursoring.
 from __future__ import annotations
 
 import csv
+import io
 import hashlib
 import json
 import re
@@ -20,6 +21,7 @@ from agent_efficiency_dashboard.adapters.ingest import (
     BaseIngestAdapter,
     DedupeLedger,
     IngestResult,
+    read_complete_text,
     default_record_id,
 )
 from agent_efficiency_dashboard.schemas.records import (
@@ -121,25 +123,24 @@ class RegexLogIngestAdapter(BaseIngestAdapter):
         parsed: list[CanonicalRecord] = []
         parse_errors = 0
         warnings: list[str] = []
-        with path.open("r", encoding="utf-8") as fh:
-            for lineno, raw_line in enumerate(fh, start=1):
-                line = raw_line.rstrip("\r\n")
-                if not line.strip():
-                    continue
-                m = self.pattern.search(line)
-                if not m:
-                    continue
-                row = _apply_mapping(
-                    m.groupdict(),
-                    field_map=self.field_map,
-                    defaults=self.defaults,
-                    record_kind=self.record_kind,
-                )
-                try:
-                    parsed.append(parse_record(self.record_kind, row))
-                except SchemaValidationError as exc:
-                    parse_errors += 1
-                    warnings.append(f"{path}:{lineno}: {exc}")
+        for lineno, raw_line in enumerate(read_complete_text(path).splitlines(keepends=True), start=1):
+            line = raw_line.rstrip("\r\n")
+            if not line.strip():
+                continue
+            m = self.pattern.search(line)
+            if not m:
+                continue
+            row = _apply_mapping(
+                m.groupdict(),
+                field_map=self.field_map,
+                defaults=self.defaults,
+                record_kind=self.record_kind,
+            )
+            try:
+                parsed.append(parse_record(self.record_kind, row))
+            except SchemaValidationError as exc:
+                parse_errors += 1
+                warnings.append(f"{path}:{lineno}: {exc}")
         new_recs, skipped = ledger.filter_new(parsed, default_record_id)
         return IngestResult(
             records=new_recs,
@@ -185,20 +186,19 @@ class CsvIngestAdapter(BaseIngestAdapter):
         parsed: list[CanonicalRecord] = []
         parse_errors = 0
         warnings: list[str] = []
-        with path.open("r", encoding="utf-8", newline="") as fh:
-            reader = csv.DictReader(fh, delimiter=self.delimiter)
-            for lineno, raw_row in enumerate(reader, start=2):
-                row = _apply_mapping(
-                    raw_row,
-                    field_map=self.field_map,
-                    defaults=self.defaults,
-                    record_kind=self.record_kind,
-                )
-                try:
-                    parsed.append(parse_record(self.record_kind, row))
-                except SchemaValidationError as exc:
-                    parse_errors += 1
-                    warnings.append(f"{path}:{lineno}: {exc}")
+        reader = csv.DictReader(io.StringIO(read_complete_text(path)), delimiter=self.delimiter)
+        for lineno, raw_row in enumerate(reader, start=2):
+            row = _apply_mapping(
+                raw_row,
+                field_map=self.field_map,
+                defaults=self.defaults,
+                record_kind=self.record_kind,
+            )
+            try:
+                parsed.append(parse_record(self.record_kind, row))
+            except SchemaValidationError as exc:
+                parse_errors += 1
+                warnings.append(f"{path}:{lineno}: {exc}")
         new_recs, skipped = ledger.filter_new(parsed, default_record_id)
         return IngestResult(
             records=new_recs,
@@ -242,25 +242,24 @@ class JsonlFieldMapIngestAdapter(BaseIngestAdapter):
         parsed: list[CanonicalRecord] = []
         parse_errors = 0
         warnings: list[str] = []
-        with path.open("r", encoding="utf-8") as fh:
-            for lineno, raw_line in enumerate(fh, start=1):
-                line = raw_line.strip()
-                if not line:
-                    continue
-                try:
-                    payload = json.loads(line)
-                    if not isinstance(payload, dict):
-                        raise SchemaValidationError("line is not a JSON object")
-                    row = _apply_mapping(
-                        payload,
-                        field_map=self.field_map,
-                        defaults=self.defaults,
-                        record_kind=self.record_kind,
-                    )
-                    parsed.append(parse_record(self.record_kind, row))
-                except (json.JSONDecodeError, SchemaValidationError) as exc:
-                    parse_errors += 1
-                    warnings.append(f"{path}:{lineno}: {exc}")
+        for lineno, raw_line in enumerate(read_complete_text(path).splitlines(keepends=True), start=1):
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                payload = json.loads(line)
+                if not isinstance(payload, dict):
+                    raise SchemaValidationError("line is not a JSON object")
+                row = _apply_mapping(
+                    payload,
+                    field_map=self.field_map,
+                    defaults=self.defaults,
+                    record_kind=self.record_kind,
+                )
+                parsed.append(parse_record(self.record_kind, row))
+            except (json.JSONDecodeError, SchemaValidationError) as exc:
+                parse_errors += 1
+                warnings.append(f"{path}:{lineno}: {exc}")
         new_recs, skipped = ledger.filter_new(parsed, default_record_id)
         return IngestResult(
             records=new_recs,
