@@ -24,7 +24,7 @@ jobs:
       contents: read
       actions: read
       checks: read
-    uses: si4ai/.github/.github/workflows/release_build.yml@5e6ca1e758c6caf598e508f8ccf95707f35ee77c
+    uses: si4ai/.github/.github/workflows/release_build.yml@e5426707b395539b8ff8d7dfde1b31bff4077995
     with:
       install_command: |
         python -m pip install build==1.6.1 twine==7.0.0
@@ -49,7 +49,7 @@ jobs:
     permissions:
       contents: read
       statuses: read
-    uses: si4ai/.github/.github/workflows/release_pass_gate.yml@5e6ca1e758c6caf598e508f8ccf95707f35ee77c
+    uses: si4ai/.github/.github/workflows/release_pass_gate.yml@e5426707b395539b8ff8d7dfde1b31bff4077995
 
   publish_pypi:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -62,4 +62,4 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: si4ai/.github/actions/publish-pypi@5e6ca1e758c6caf598e508f8ccf95707f35ee77c
+      - uses: si4ai/.github/actions/publish-pypi@e5426707b395539b8ff8d7dfde1b31bff4077995

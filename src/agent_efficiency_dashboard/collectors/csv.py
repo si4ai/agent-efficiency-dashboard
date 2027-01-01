@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from agent_efficiency_dashboard.collectors.base import CollectResult, CollectorAdapter, CollectorError
+from agent_efficiency_dashboard.collectors.base import CollectResult, CollectorAdapter, CollectorError, read_collector_chunk
 
 
 class CsvCollector(CollectorAdapter):
@@ -28,12 +28,25 @@ class CsvCollector(CollectorAdapter):
         if (cur.get("inode") is not None and cur.get("inode") != st.st_ino) or st.st_size < offset:
             offset, header = 0, None
         with path.open("rb") as fh:
-            fh.seek(offset)
-            chunk = fh.read()
+            offset, chunk = read_collector_chunk(fh, offset)
         end = chunk.rfind(b"\n")
         complete = chunk[: end + 1] if end >= 0 else b""
         text = complete.decode("utf-8", errors="replace")
         rows = list(csvmod.reader(io.StringIO(text)))
+        tail = chunk[len(complete) :]
+        if tail:
+            known_header = header
+            if known_header is None and rows:
+                known_header = [h.strip() for h in rows[0]]
+            if known_header is not None:
+                from agent_efficiency_dashboard.adapters.ingest import csv_quotes_complete
+
+                full = chunk.decode("utf-8", errors="replace")
+                # parse the whole chunk so quoted multiline rows stay together.
+                all_rows = list(csvmod.reader(io.StringIO(full))) if csv_quotes_complete(full) else []
+                if all_rows and all_rows[-1] and len(all_rows[-1]) == len(known_header):
+                    complete = chunk
+                    rows = all_rows
         if header is None and rows:
             header = [h.strip() for h in rows[0]]
             rows = rows[1:]

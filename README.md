@@ -488,6 +488,27 @@ the exporter must keep the turn text on user records and the failure text on
 failed results. Lengths, flags, and exit codes are not substitutes for that text,
 because both classifiers were trained on the text itself.
 
+## adapter interfaces and canonical schemas (0.2.0+)
+
+`aed` separates telemetry ingestion, optional classification, and aggregation
+into four vendor-agnostic layers:
+
+1. **canonical jsonl schemas** (`agent_efficiency_dashboard.schemas`):
+   `SpendRecord` (`spend`), `OutcomeRecord` (`outcome`), `CiRunRecord` (`ci_run`),
+   `TranscriptTurnRecord` (`transcript_turn`), and `CliEventRecord` (`cli_event`),
+   with strict validation and deterministic JSONL round-trip helpers.
+2. **pluggable adapter interfaces** (`agent_efficiency_dashboard.adapters`):
+   - `ForgeAdapter` (pull requests, releases/tags, issues, CI runs; `NoOpForgeAdapter` default)
+   - `TranscriptAdapter` and `HarnessAdapter` (normalized turns, `parent_agent` rollup, measured/estimated compaction and context-window signals; `DeterministicHarnessAdapter` default)
+   - `IngestAdapter` (shared `DedupeLedger` cursor/ID deduplication across regex/CSV/JSONL/command ingesters; `JsonlIngestAdapter` and `NoOpIngestAdapter` built in)
+   - `ClassifierAdapter` (optional 3-way `accept` / `reject` / `grey` contract with `{label, confidence}`, anonymized `CandidateLogger`, and fail-open `DeterministicFallbackClassifier`)
+3. **unified aggregation and diff engine** (`agent_efficiency_dashboard.analysis.aggregation`):
+   single implementation of `event_sum` vs `cumulative_gauge` (with periodic reset handling),
+   `measured` / `gauge_delta` / `estimated` spend source tagging, cost-per-outcome, and
+   before/after marker delta helpers.
+4. **thin CLI and render layer**: keeps existing `aed` commands, config, and tests stable
+   while out-of-band JSONL telemetry never bloats agent stdout.
+
 ## continuous integration
 
 The ci workflow reads `ci/test-select.toml` to choose jobs and tests, and
@@ -557,3 +578,63 @@ threshold 0.48 (pos-recall 0.94 at the recall threshold 0.39). Runtime is the
 optional `shadow` extra plus locally cached encoder weights; without them the
 zero-dependency CPU fallback scores instead. Each dense artifact records this
 in its `operating_profile` block.
+
+## spend modes and token estimation (`aed cost`, `aed diff`)
+
+Configure per-metric spend aggregation in `aed.toml` under `[metrics.<name>]` or override on the CLI with `--aggregation event_sum|cumulative_gauge`:
+
+- `aggregation = "event_sum"` (default): sums additive per-event token or cost measurements (`spend_source = "measured"`).
+- `aggregation = "cumulative_gauge"`: computes net deltas between consecutive ordered snapshots per project/metric (`spend_source = "gauge_delta"`). Never sums two snapshots. When `curr < prev` or `period_id`/`reset_at` changes, treats `curr` as post-reset consumption and increments `resets`.
+- Deterministic token estimation fallback: when no history spend points and no raw transcript `usage` fields exist, `aed cost` estimates input/output tokens from observable turn text plus configured static context files (modeling cumulative turn context growth and flagging estimated compaction boundaries), explicitly labeled `spend_source = "estimated"` (disable with `--no-estimate`).
+
+## verified outcomes, `aed ingest`, and 3-leg cycle time
+
+`aed cost` excludes `merged_prs` from `verified_outcomes` by default (keeping `merged_prs` as a diagnostic row; pass `--include-merged-prs` to opt in). Only verified outcomes with `verified = true` and `reopened_or_reverted = false` count toward `verified_outcomes`.
+
+Standard `outcome` JSONL schema (`<data-dir>/outcomes.jsonl`):
+
+- Required: `id`, `ts` (UTC ISO-8601), `project`, `kind` (user-defined, e.g. `shipped_release`, `resolved_issue`, `completed_card`), `verified` (bool), `reopened_or_reverted` (bool, default `false`).
+- Optional stage timestamps for 3-leg cycle time: `started_at`, `pr_opened_at`, `ci_active_s`, `merged_at`, `released_at`, `verified_at`, `ref`.
+- Cycle-time legs reported as median/p95 seconds (missing legs report `status: "unmeasured"`): `active_build` (`started_at -> pr_opened_at`), `ci_active` (`ci_active_s`), and `handoff_review_wait` (`pr_opened_at -> merged/released/verified - ci_active_s`).
+
+Deterministic `aed ingest` adapters (configured via `[[ingest]]` in `aed.toml` or ad-hoc CLI flags, with shared cursoring and ID deduplication):
+
+- `github`: generic `ForgeAdapter` implementation ingesting PRs, releases, closed issues, and CI runs.
+- `regex`: named-group regular expression log line parser.
+- `csv`: CSV/TSV parser with declarative `field_map` and `defaults`.
+- `jsonl` / `jsonl_map`: direct or dotted `field_map` JSONL parser.
+- `command`: runs a user command emitting JSONL lines on stdout.
+
+The `jsonl`, `jsonl_map`, `csv`, and `regex` adapters, and the `jsonl` and `csv` metric collectors, ingest a complete final record even when the file has no trailing newline. An incomplete final record is held until a later read completes it. JSON adapters accept boolean values for boolean fields; `jsonl_map` also accepts the strings `true` and `false` and rejects numeric values. CSV and regex accept text boolean values.
+
+## out-of-band CLI telemetry (`AED_TELEMETRY_PATH`, `aed telemetry`)
+
+To measure CLI command adoption, output compression, and failure exit codes with zero agent-facing CLI surface area, tools append one canonical `cli_event` JSONL line on exit when the shared environment variable `AED_TELEMETRY_PATH` is set (fail-open no-op when unset):
+
+- Fields: `ts` (UTC ISO-8601), `agent` (or `project`), `cmd`, `exit_code` (int), optional `duration_ms`, `raw_bytes`, `shown_bytes`, `host`, `tool_version`, `id`.
+- Configure multi-host globs in `[telemetry]` (`paths = ["/var/log/cli/*.jsonl"]`) and preferred-vs-raw command groups in `[[adoption]]` (`name`, `preferred = [...]`, `raw = [...]`).
+- `aed telemetry`, `aed brief`, `aed render`, and `aed diff --marker` report per-agent and overall adoption rate (`preferred / (preferred + raw)`), output compression (`shown_bytes / raw_bytes`), failure rate, and top `(command_family, exit_code)` pairs.
+
+## CI adapter metrics and 3-way classifier hook (`aed brief`, `aed diff`)
+
+`ForgeAdapter.fetch_ci_runs` (with `GitHubForgeAdapter` built in) emits canonical `ci_run` JSONL records (`<data-dir>/ci_runs.jsonl` or paths configured under `[ci]`):
+
+- Fields: `id`, `ts`, `project`, `workflow`, `branch`, `conclusion`, `duration_s`, `queue_wait_s`, `reused_or_skipped`, `failure_class` (`none|code_failure|infra_flake|rate_limit|cancelled|unknown`).
+- Configure reuse detection in `[ci]` via `paths`, `reused_patterns`, and `reused_conclusions`.
+- `aed brief` and `aed diff --marker` automatically surface median/p95 `duration_s`, `queue_wait_s`, `reused_or_skipped` rate, and failure rate by class.
+- Optional pluggable 3-way `ClassifierAdapter` (`accept` / `reject` / `grey`) configured in `[classifier]` (`type = "command" | "http" | "plugin" | "deterministic"`, `mode = "shadow" | "active" | "off"`, `candidate_log`). Deterministic rules always run first; only unresolved items route to the adapter, and only `grey` items escalate for optional LLM or human review. When unconfigured, `aed` degrades cleanly to deterministic fallback with zero errors.
+
+## Normalized transcript diagnostics and `HarnessAdapter` (`aed sessions`)
+
+`TranscriptAdapter` (`JsonlTranscriptAdapter` built in) normalizes heterogeneous transcript JSONL into `TranscriptTurnRecord` (`session_id`, `agent`, `parent_agent`, `ts`, `tool`, `cmd_norm`, `result_chars`, `ok`, `err_sig`, `txt`, `err`) with optional `parent_agent` rollup:
+
+- **Failure signatures & true retry livelocks:** groups failures by `(tool, cmd_norm, err_sig)` and separates true retry livelocks (same `(tool, cmd_norm)` or `(tool, err_sig)` repeating `>= livelock_repeats` times without an intervening edit) from normal edit-test cycles.
+- **Oversized outputs & polling:** reports share of `result_chars` from outputs `>= oversized_output_chars` (default `4000`) with top drivers, plus `poll_calls` broken down by `(tool, target)`.
+- **`HarnessAdapter` & compaction detection:** uses measured signals (`compaction_source = "measured"`) when explicit compaction markers or `context_window_used`/`input_tokens` drops exist, and falls back to agent-agnostic estimation (`compaction_source = "estimated"`) against `[sessions].context_window_tokens` (combining static context, dynamic tool bytes, summary markers, and post-threshold re-reads). Also reports static-context tax share and idle gaps.
+
+## Priors finding lifecycle (`aed priors-review`)
+
+`aed priors-review --persist` tracks per-finding lifecycle in `<data-dir>/priors-state.json`:
+
+- Persists `first_seen`, `age_days`, status (`new | persisting | resolved | regressed`), and `realized_bytes_saved` when a flagged file shrinks or a finding clears.
+- Semantic checks route through the optional 3-way `[classifier]` adapter when configured, logging anonymized candidates to `candidate_log` and escalating only `grey` items.

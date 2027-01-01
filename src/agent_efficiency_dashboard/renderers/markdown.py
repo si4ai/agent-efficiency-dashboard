@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from agent_efficiency_dashboard.analysis.ci_metrics import (
+    render_ci_diff_lines,
+    render_ci_summary_lines,
+)
 from agent_efficiency_dashboard.renderers.base import ViewRenderer
 
 
@@ -100,6 +104,19 @@ class AgentMarkdownRenderer(ViewRenderer):
                     f"| {row['project']} | {row['metric']} | {row['n']} | {_fmt(row['total'], u)} "
                     f"| {_fmt(row['mean'], u)} | {_fmt(row['p95'], u)} |"
                 )
+        tel = data.get("cli_telemetry")
+        if tel:
+            ov = tel["overall"]
+            def _tpct(v: Any) -> str:
+                return f"{v * 100:.1f}%" if v is not None else "N/A"
+            lines.extend([
+                "", "## cli telemetry", "",
+                f"- events: {ov['total_events']} | adoption: {_tpct(ov['adoption_rate'])} | "
+                f"compression: {_tpct(ov['compression_ratio'])} | failure rate: {_tpct(ov['failure_rate'])}",
+            ])
+        ci_metrics = data.get("ci_metrics")
+        if ci_metrics and ci_metrics.get("overall", {}).get("total_runs", 0) > 0:
+            lines.extend(render_ci_summary_lines(ci_metrics))
         return "\n".join(lines) + "\n"
 
     def _render_diff(self, data: dict[str, Any]) -> str:
@@ -126,6 +143,32 @@ class AgentMarkdownRenderer(ViewRenderer):
             )
         if not data.get("rows"):
             lines.append("| (none) | - | 0 | 0 | - | - | - | insufficient_samples |")
+        gauge_rows = [r for r in data.get("rows", []) if r.get("aggregation") == "cumulative_gauge"]
+        if gauge_rows:
+            lines.append("")
+            lines.append("- spend_source: gauge_delta (cumulative_gauge rows report net window deltas, not summed snapshots)")
+        tdiff = data.get("cli_telemetry_diff")
+        if tdiff:
+            def _pct(v: Any) -> str:
+                return f"{v * 100:.1f}%" if v is not None else "N/A"
+            def _dpct(v: Any) -> str:
+                return f"{v * 100:+.1f}pp" if v is not None else "-"
+            b = tdiff["before"]
+            a = tdiff["after"]
+            d = tdiff["deltas"]
+            lines.extend([
+                "",
+                "## cli telemetry (diagnostic)",
+                "",
+                "| metric | before | after | delta |",
+                "|---|---:|---:|---:|",
+                f"| adoption rate | {_pct(b['adoption_rate'])} | {_pct(a['adoption_rate'])} | {_dpct(d['adoption_rate'])} |",
+                f"| compression (shown/raw) | {_pct(b['compression_ratio'])} | {_pct(a['compression_ratio'])} | {_dpct(d['compression_ratio'])} |",
+                f"| failure rate | {_pct(b['failure_rate'])} | {_pct(a['failure_rate'])} | {_dpct(d['failure_rate'])} |",
+            ])
+        ci_diff = data.get("ci_diff")
+        if ci_diff:
+            lines.extend(render_ci_diff_lines(ci_diff))
         return "\n".join(lines) + "\n"
 
     def _render_drags(self, drags: list[dict[str, Any]], meta: dict[str, Any]) -> str:
@@ -182,7 +225,7 @@ class AgentMarkdownRenderer(ViewRenderer):
             "",
             f"- generated: {data['generated_at']} | window: {data.get('window', '-')}",
             f"- agents reviewed: {s['agents_reviewed']} | files scanned: {s['files_scanned']} | bytes: {s['total_bytes']} | weighted bytes: {s.get('weighted_bytes', 0)}",
-            f"- findings: {s['total_findings']} | est bytes saved: {s.get('estimated_bytes_saved_total', 0)} | fixed since last run: {s.get('fixed_since_last_run', 0)}",
+            f"- findings: {s['total_findings']} | est bytes saved: {s.get('estimated_bytes_saved_total', 0)} | fixed since last run: {s.get('fixed_since_last_run', 0)} | realized bytes saved: {s.get('realized_bytes_saved_total', 0)}",
             f"- principle: {data['positive_statement_principle']}",
         ]
         sem = data.get("semantic_review")
@@ -198,6 +241,18 @@ class AgentMarkdownRenderer(ViewRenderer):
             if sem.get("error"):
                 err = sem["error"]
                 lines.append(f"- semantic review error: {err.get('code')}: {err.get('message')}")
+        ct = data.get("classifier_triage")
+        if ct and ct.get("status") != "off":
+            cc = ct.get("counts", {})
+            lines.append(
+                f"- 3-way classifier triage ({ct.get('mode')}/{ct.get('status')}): "
+                f"accept={cc.get('accept', 0)}, reject={cc.get('reject', 0)}, grey={cc.get('grey', 0)}"
+            )
+        if data.get("resolved_findings"):
+            lines.append(
+                f"- resolved findings: {len(data['resolved_findings'])} "
+                f"(realized bytes saved: {s.get('realized_bytes_saved_total', 0)})"
+            )
         if data.get("agents"):
             lines.extend([
                 "", "## agents", "",

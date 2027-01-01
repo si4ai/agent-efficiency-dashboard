@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from clock_helpers import normalize_clock_fields
+
 from agent_efficiency_dashboard.analysis import shadow_candidate_inputs as inputs
 from agent_efficiency_dashboard.analysis import shadow_candidates as candidates
 from agent_efficiency_dashboard.analysis import shadow_classifiers as shadow
@@ -53,14 +55,12 @@ def _stub_encoder(dim: int):
 
 
 def _stable_output(text: str) -> object:
-    """parse JSON output with generated_at normalized; priors-review stamps the wall clock."""
+    """parse JSON output with wall-clock fields normalized."""
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
         return text
-    if isinstance(data, dict) and "generated_at" in data:
-        data["generated_at"] = "<normalized>"
-    return data
+    return normalize_clock_fields(data)
 
 
 @pytest.mark.parametrize("name", NEW)

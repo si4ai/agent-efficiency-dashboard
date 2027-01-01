@@ -146,9 +146,13 @@ class MetricDiff:
     delta: float | None
     delta_pct: float | None
     verdict: str
+    aggregation: str = "event_sum"
+    spend_source: str = "measured"
+    before_resets: int = 0
+    after_resets: int = 0
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "project": self.project,
             "metric": self.metric,
             "unit": self.unit,
@@ -162,7 +166,13 @@ class MetricDiff:
             "delta": self.delta,
             "delta_pct": self.delta_pct,
             "verdict": self.verdict,
+            "aggregation": self.aggregation,
+            "spend_source": self.spend_source,
         }
+        if self.aggregation == "cumulative_gauge" or self.before_resets or self.after_resets:
+            out["before_resets"] = self.before_resets
+            out["after_resets"] = self.after_resets
+        return out
 
 
 @dataclass(frozen=True)
@@ -174,15 +184,22 @@ class DiffResult:
     marker: ExperimentMarker | None
     project_filter: str | None
     rows: tuple[MetricDiff, ...]
+    cli_telemetry_diff: dict[str, Any] | None = None
+    ci_diff: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "split_ts": iso(self.split_ts),
             "window": self.window,
             "marker": self.marker.to_dict() if self.marker else None,
             "project_filter": self.project_filter,
             "rows": [row.to_dict() for row in self.rows],
         }
+        if self.cli_telemetry_diff is not None:
+            out["cli_telemetry_diff"] = self.cli_telemetry_diff
+        if self.ci_diff is not None:
+            out["ci_diff"] = self.ci_diff
+        return out
 
 
 @dataclass(frozen=True)
