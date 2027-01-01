@@ -38,7 +38,7 @@ jobs:
       pull-requests: read
       statuses: read
       security-events: write
-    uses: si4ai/.github/.github/workflows/ci-core.yml@1478f5fba1318df9b1afee7d88f730fff1100219
+    uses: si4ai/.github/.github/workflows/ci-core.yml@18991fb34b994b8f343caa91aa1754c360342a06
     with:
       dist_name: agent-efficiency-dashboard
       cli: aed
@@ -81,7 +81,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: si4ai/.github
-          ref: 1478f5fba1318df9b1afee7d88f730fff1100219
+          ref: 18991fb34b994b8f343caa91aa1754c360342a06
           path: .si4ai-github
           persist-credentials: false
       - name: judge caller gate
