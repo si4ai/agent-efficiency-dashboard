@@ -578,3 +578,37 @@ threshold 0.48 (pos-recall 0.94 at the recall threshold 0.39). Runtime is the
 optional `shadow` extra plus locally cached encoder weights; without them the
 zero-dependency CPU fallback scores instead. Each dense artifact records this
 in its `operating_profile` block.
+
+## spend modes and token estimation (`aed cost`, `aed diff`)
+
+Configure per-metric spend aggregation in `aed.toml` under `[metrics.<name>]` or override on the CLI with `--aggregation event_sum|cumulative_gauge`:
+
+- `aggregation = "event_sum"` (default): sums additive per-event token or cost measurements (`spend_source = "measured"`).
+- `aggregation = "cumulative_gauge"`: computes net deltas between consecutive ordered snapshots per project/metric (`spend_source = "gauge_delta"`). Never sums two snapshots. When `curr < prev` or `period_id`/`reset_at` changes, treats `curr` as post-reset consumption and increments `resets`.
+- Deterministic token estimation fallback: when no history spend points and no raw transcript `usage` fields exist, `aed cost` estimates input/output tokens from observable turn text plus configured static context files (modeling cumulative turn context growth and flagging estimated compaction boundaries), explicitly labeled `spend_source = "estimated"` (disable with `--no-estimate`).
+
+## verified outcomes, `aed ingest`, and 3-leg cycle time
+
+`aed cost` excludes `merged_prs` from `verified_outcomes` by default (keeping `merged_prs` as a diagnostic row; pass `--include-merged-prs` to opt in). Only verified outcomes with `verified = true` and `reopened_or_reverted = false` count toward `verified_outcomes`.
+
+Standard `outcome` JSONL schema (`<data-dir>/outcomes.jsonl`):
+
+- Required: `id`, `ts` (UTC ISO-8601), `project`, `kind` (user-defined, e.g. `shipped_release`, `resolved_issue`, `completed_card`), `verified` (bool), `reopened_or_reverted` (bool, default `false`).
+- Optional stage timestamps for 3-leg cycle time: `started_at`, `pr_opened_at`, `ci_active_s`, `merged_at`, `released_at`, `verified_at`, `ref`.
+- Cycle-time legs reported as median/p95 seconds (missing legs report `status: "unmeasured"`): `active_build` (`started_at -> pr_opened_at`), `ci_active` (`ci_active_s`), and `handoff_review_wait` (`pr_opened_at -> merged/released/verified - ci_active_s`).
+
+Deterministic `aed ingest` adapters (configured via `[[ingest]]` in `aed.toml` or ad-hoc CLI flags, with shared cursoring and ID deduplication):
+
+- `github`: generic `ForgeAdapter` implementation ingesting PRs, releases, closed issues, and CI runs.
+- `regex`: named-group regular expression log line parser.
+- `csv`: CSV/TSV parser with declarative `field_map` and `defaults`.
+- `jsonl` / `jsonl_map`: direct or dotted `field_map` JSONL parser.
+- `command`: runs a user command emitting JSONL lines on stdout.
+
+## out-of-band CLI telemetry (`AED_TELEMETRY_PATH`, `aed telemetry`)
+
+To measure CLI command adoption, output compression, and failure exit codes with zero agent-facing CLI surface area, tools append one canonical `cli_event` JSONL line on exit when the shared environment variable `AED_TELEMETRY_PATH` is set (fail-open no-op when unset):
+
+- Fields: `ts` (UTC ISO-8601), `agent` (or `project`), `cmd`, `exit_code` (int), optional `duration_ms`, `raw_bytes`, `shown_bytes`, `host`, `tool_version`, `id`.
+- Configure multi-host globs in `[telemetry]` (`paths = ["/var/log/cli/*.jsonl"]`) and preferred-vs-raw command groups in `[[adoption]]` (`name`, `preferred = [...]`, `raw = [...]`).
+- `aed telemetry`, `aed brief`, `aed render`, and `aed diff --marker` report per-agent and overall adoption rate (`preferred / (preferred + raw)`), output compression (`shown_bytes / raw_bytes`), failure rate, and top `(command_family, exit_code)` pairs.

@@ -92,6 +92,36 @@ def aggregate_cumulative_gauge(
     return float(total), resets
 
 
+def aggregate_cumulative_gauge_with_meta(
+    points: Sequence[tuple[datetime, float, str | None]],
+) -> tuple[float, int]:
+    """compute net consumption across cumulative gauge snapshots with explicit reset metadata.
+
+    each tuple is (ts, value, period_or_reset_key). treats either curr < prev OR
+    a non-empty period_or_reset_key change as a quota reset boundary.
+    """
+    if len(points) < 2:
+        return 0.0, 0
+    ordered = sorted(points, key=lambda item: item[0])
+    total = 0.0
+    resets = 0
+    prev_val = float(ordered[0][1])
+    prev_key = ordered[0][2] or ""
+    for _, raw_curr, raw_key in ordered[1:]:
+        curr = float(raw_curr)
+        curr_key = raw_key or ""
+        period_changed = bool(prev_key and curr_key and curr_key != prev_key)
+        if period_changed or curr < prev_val:
+            resets += 1
+            total += max(0.0, curr)
+        else:
+            total += curr - prev_val
+        prev_val = curr
+        if curr_key:
+            prev_key = curr_key
+    return float(total), resets
+
+
 def aggregate_spend_records(
     records: Sequence[SpendRecord],
     *,
@@ -117,7 +147,9 @@ def aggregate_spend_records(
 
     ordered = sorted(records, key=lambda r: r.ts)
     if mode == "cumulative_gauge":
-        total, resets = aggregate_cumulative_gauge([(r.ts, r.value) for r in ordered])
+        total, resets = aggregate_cumulative_gauge_with_meta(
+            [(r.ts, r.value, r.dims.get('period_id') or r.dims.get('reset_at')) for r in ordered]
+        )
         resolved_source = spend_source or "gauge_delta"
     else:
         total = aggregate_event_sum([r.value for r in ordered])

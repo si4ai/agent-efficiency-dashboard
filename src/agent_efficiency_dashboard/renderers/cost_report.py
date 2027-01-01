@@ -27,12 +27,21 @@ def _cell(value: Any) -> str:
 
 def render_cost_markdown(data: dict[str, Any]) -> str:
     spend = data["spend"]
+    spend_src = spend.get("spend_source", spend["source"])
     lines = [
         "# cost per verified outcome",
         "",
-        f"- spend source: {spend['source']}",
+        f"- spend source: {spend_src} ({spend['source']}, mode: {spend.get('aggregation', 'event_sum')})",
         f"- total spend: {_n(spend['total'])}" + (f" ({spend['unit']})" if spend["unit"] else ""),
     ]
+    if spend.get("resets"):
+        lines.append(f"- quota resets detected: {spend['resets']}")
+    if spend_src == "estimated":
+        lines.append(
+            f"- estimated tokens: input={spend.get('estimated_input_tokens', 0)}, "
+            f"output={spend.get('estimated_output_tokens', 0)}, "
+            f"estimated_compactions={spend.get('estimated_compactions', 0)}"
+        )
     if data.get("project_filter"):
         lines.append(f"- project filter: {_cell(data['project_filter'])}")
     if data.get("since"):
@@ -43,6 +52,14 @@ def render_cost_markdown(data: dict[str, Any]) -> str:
         lines.append(
             f"| {_LABELS[kind]} | {_n(row['outcomes'])} | {_n(row['cost_per_outcome'])} | {row['status']} |"
         )
+    if data.get("cycle_time"):
+        ct = data["cycle_time"]
+        lines.extend(["", "## cycle time (3-leg)", "", "| leg | count | median_s | p95_s | status |", "|---|---:|---:|---:|---|"])
+        for leg_name in ("active_build", "ci_active", "handoff_review_wait"):
+            leg = ct["legs"][leg_name]
+            lines.append(
+                f"| {leg_name} | {leg['count']} | {_n(leg['median_s'])} | {_n(leg['p95_s'])} | {leg['status']} |"
+            )
     lines.extend(["", "## by project", ""])
     if data["projects"]:
         header = "| project | spend | " + " | ".join(

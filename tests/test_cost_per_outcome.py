@@ -53,7 +53,14 @@ def test_cost_per_each_outcome_kind_and_combined(tmp_path: Path) -> None:
     assert rows["completed_cards"] == {"outcomes": 2.0, "cost_per_outcome": 500.0, "status": "ok"}
     assert rows["merged_prs"] == {"outcomes": 4.0, "cost_per_outcome": 250.0, "status": "ok"}
     assert rows["passed_remeasures"] == {"outcomes": 1.0, "cost_per_outcome": 1000.0, "status": "ok"}
-    assert rows["verified_outcomes"] == {"outcomes": 7.0, "cost_per_outcome": round(1000 / 7, 4), "status": "ok"}
+    # merged_prs is excluded from verified_outcomes by default (#1715)
+    assert rows["verified_outcomes"] == {"outcomes": 3.0, "cost_per_outcome": round(1000 / 3, 4), "status": "ok"}
+    opt_in = compute_cost_per_outcome(_cfg(tmp_path), history, include_merged_prs=True)
+    assert opt_in["totals"]["per_outcome"]["verified_outcomes"] == {
+        "outcomes": 7.0,
+        "cost_per_outcome": round(1000 / 7, 4),
+        "status": "ok",
+    }
 
 
 def test_missing_spend_reports_none_not_zero(tmp_path: Path) -> None:
