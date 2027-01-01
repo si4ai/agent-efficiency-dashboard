@@ -422,6 +422,8 @@ def classify_with_fallback(
                 raise RuntimeError(
                     f"classifier returned {len(results)} results for {len(items)} items"
                 )
+            if any(not isinstance(res, ClassificationResult) for res in results):
+                raise RuntimeError("classifier returned an invalid classification result")
         except Exception:
             results = fb.classify_batch(items)
 

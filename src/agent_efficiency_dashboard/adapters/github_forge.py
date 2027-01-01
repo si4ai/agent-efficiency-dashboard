@@ -172,6 +172,20 @@ def _matches_reused_or_skipped(
     return False
 
 
+def apply_ci_reuse(
+    record: CiRunRecord,
+    reused_conclusions: Sequence[str],
+    reused_patterns: Sequence[str],
+) -> bool:
+    """check a canonical CI record against configured reuse rules."""
+    return _matches_reused_or_skipped(
+        {"name": record.workflow, "conclusion_detail": record.dims.get("conclusion_detail", "")},
+        record.conclusion.strip().lower(),
+        reused_conclusions,
+        reused_patterns,
+    )
+
+
 def _extract_failure_excerpt(run: dict[str, Any]) -> str:
     parts: list[str] = []
     for key in ("failure_excerpt", "log_excerpt", "error_message", "conclusion_detail", "display_title"):

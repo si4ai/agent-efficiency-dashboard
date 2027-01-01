@@ -564,12 +564,14 @@ def analyze_sessions(
             else:
                 norm_turns.extend(batch.turns)
 
-    resolved_cls = (
-        classifier
-        if classifier is not None
-        else build_classifier_from_spec(config.classifier.to_spec())
-    )
     resolved_mode = classifier_mode or config.classifier.mode
+    resolved_cls = classifier
+    if resolved_cls is None:
+        try:
+            resolved_cls = build_classifier_from_spec(config.classifier.to_spec())
+        except Exception:
+            # optional classifier loading is fail-open.
+            resolved_cls = None
     resolved_cand = (
         candidate_log_path
         if candidate_log_path is not None
