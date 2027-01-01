@@ -488,6 +488,27 @@ the exporter must keep the turn text on user records and the failure text on
 failed results. Lengths, flags, and exit codes are not substitutes for that text,
 because both classifiers were trained on the text itself.
 
+## adapter interfaces and canonical schemas (0.2.0+)
+
+`aed` separates telemetry ingestion, optional classification, and aggregation
+into four vendor-agnostic layers:
+
+1. **canonical jsonl schemas** (`agent_efficiency_dashboard.schemas`):
+   `SpendRecord` (`spend`), `OutcomeRecord` (`outcome`), `CiRunRecord` (`ci_run`),
+   `TranscriptTurnRecord` (`transcript_turn`), and `CliEventRecord` (`cli_event`),
+   with strict validation and deterministic JSONL round-trip helpers.
+2. **pluggable adapter interfaces** (`agent_efficiency_dashboard.adapters`):
+   - `ForgeAdapter` (pull requests, releases/tags, issues, CI runs; `NoOpForgeAdapter` default)
+   - `TranscriptAdapter` and `HarnessAdapter` (normalized turns, `parent_agent` rollup, measured/estimated compaction and context-window signals; `DeterministicHarnessAdapter` default)
+   - `IngestAdapter` (shared `DedupeLedger` cursor/ID deduplication across regex/CSV/JSONL/command ingesters; `JsonlIngestAdapter` and `NoOpIngestAdapter` built in)
+   - `ClassifierAdapter` (optional 3-way `accept` / `reject` / `grey` contract with `{label, confidence}`, anonymized `CandidateLogger`, and fail-open `DeterministicFallbackClassifier`)
+3. **unified aggregation and diff engine** (`agent_efficiency_dashboard.analysis.aggregation`):
+   single implementation of `event_sum` vs `cumulative_gauge` (with periodic reset handling),
+   `measured` / `gauge_delta` / `estimated` spend source tagging, cost-per-outcome, and
+   before/after marker delta helpers.
+4. **thin CLI and render layer**: keeps existing `aed` commands, config, and tests stable
+   while out-of-band JSONL telemetry never bloats agent stdout.
+
 ## continuous integration
 
 The ci workflow reads `ci/test-select.toml` to choose jobs and tests, and
