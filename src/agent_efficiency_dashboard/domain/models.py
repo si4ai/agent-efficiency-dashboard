@@ -185,6 +185,7 @@ class DiffResult:
     project_filter: str | None
     rows: tuple[MetricDiff, ...]
     cli_telemetry_diff: dict[str, Any] | None = None
+    ci_diff: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -196,6 +197,8 @@ class DiffResult:
         }
         if self.cli_telemetry_diff is not None:
             out["cli_telemetry_diff"] = self.cli_telemetry_diff
+        if self.ci_diff is not None:
+            out["ci_diff"] = self.ci_diff
         return out
 
 

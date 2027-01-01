@@ -10,6 +10,10 @@ from agent_efficiency_dashboard.analysis.aggregation import (
     aggregate_cumulative_gauge_with_meta,
 )
 from agent_efficiency_dashboard.analysis.base import Analyzer, median, r
+from agent_efficiency_dashboard.analysis.ci_metrics import (
+    compute_ci_diff,
+    load_ci_runs,
+)
 from agent_efficiency_dashboard.analysis.cli_telemetry import (
     AdoptionGroup,
     compute_cli_telemetry_diff,
@@ -139,6 +143,16 @@ class BeforeAfterDiffAnalyzer(Analyzer):
                     top_failures=self.config.telemetry.top_failures,
                 )
 
+        ci_diff: dict[str, Any] | None = None
+        ci_paths = list(self.config.ci.paths)
+        default_ci_file = self.config.data_dir / "ci_runs.jsonl"
+        if default_ci_file.exists():
+            ci_paths.append(str(default_ci_file))
+        if ci_paths:
+            ci_runs, _ = load_ci_runs(ci_paths, project=project)
+            if ci_runs:
+                ci_diff = compute_ci_diff(ci_runs, split_ts=split_ts, window=window)
+
         return DiffResult(
             split_ts=split_ts,
             window=window_label,
@@ -146,6 +160,7 @@ class BeforeAfterDiffAnalyzer(Analyzer):
             project_filter=project,
             rows=tuple(rows),
             cli_telemetry_diff=telemetry_diff,
+            ci_diff=ci_diff,
         )
 
     def _verdict(

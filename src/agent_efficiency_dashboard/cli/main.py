@@ -18,6 +18,10 @@ from agent_efficiency_dashboard.adapters.declarative_ingest import (
 )
 from agent_efficiency_dashboard.adapters.github_forge import GitHubForgeAdapter
 from agent_efficiency_dashboard.adapters.ingest import DedupeLedger, JsonlIngestAdapter, default_record_id
+from agent_efficiency_dashboard.analysis.ci_metrics import (
+    load_ci_runs,
+    summarize_ci_runs,
+)
 from agent_efficiency_dashboard.analysis.cli_telemetry import (
     AED_TELEMETRY_ENV,
     AdoptionGroup,
@@ -629,6 +633,14 @@ def _run(args: argparse.Namespace) -> int:
                 skipped_duplicates=cli_dupes,
                 warnings=cli_warns,
             )
+        ci_paths = list(config.ci.paths)
+        default_ci_file = data_dir / "ci_runs.jsonl"
+        if default_ci_file.exists():
+            ci_paths.append(str(default_ci_file))
+        if ci_paths:
+            ci_runs, _ = load_ci_runs(ci_paths, project=args.project)
+            if ci_runs:
+                summary["ci_metrics"] = summarize_ci_runs(ci_runs)
         status = optional_features_status(config)
         if status:
             summary["optional_features_status"] = status
@@ -712,7 +724,7 @@ def _run(args: argparse.Namespace) -> int:
         since_dt = parse_time(args.since) if args.since else None
         statements: list[dict[str, Any]] = []
         shadow_on = getattr(args, "classifier_mode", "shadow") == "shadow"
-        report = PriorsReviewAnalyzer(config).analyze(
+        report = PriorsReviewAnalyzer(config, classifier_mode=args.classifier_mode).analyze(
             history,
             agent_filter=args.agent,
             since=since_dt,
@@ -796,6 +808,7 @@ def _run(args: argparse.Namespace) -> int:
             paths=list(args.transcript) or None,
             project=args.project,
             overrides=overrides,
+            classifier_mode=args.classifier_mode,
         )
         fmt = _output_format(args)
         if fmt == "json":

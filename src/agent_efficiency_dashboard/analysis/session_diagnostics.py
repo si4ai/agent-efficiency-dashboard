@@ -453,12 +453,34 @@ def detect_livelocks(trace: SessionTrace, cfg: SessionConfig) -> list[dict[str, 
     return flags
 
 
+def _resolve_transcript_files(config: Config, paths: list[str] | None) -> list[Path]:
+    raw_sources: list[str] = []
+    if paths:
+        raw_sources.extend(paths)
+    else:
+        for col in config.collectors:
+            if col.type == "transcripts" and col.path:
+                raw_sources.append(col.path)
+    out: list[Path] = []
+    seen: set[Path] = set()
+    for src in raw_sources:
+        for fp in _expand(src):
+            if fp not in seen:
+                seen.add(fp)
+                out.append(fp)
+    return out
+
+
 def analyze_sessions(
     config: Config,
     *,
     paths: list[str] | None = None,
     project: str | None = None,
     overrides: dict[str, float] | None = None,
+    classifier: Any = None,
+    classifier_mode: str | None = None,
+    candidate_log_path: str | Path | None = None,
+    harness_adapter: Any = None,
 ) -> dict[str, Any]:
     cfg = config.sessions.with_overrides(overrides or {})
     traces, warnings = load_traces(config, paths=paths, project=project)
@@ -524,8 +546,59 @@ def analyze_sessions(
     if usage_absent or schema["status"] == "no_input":
         reported_counts["cache_idle_rewrite"] = "unavailable"
         reported_counts["compaction_cliff"] = "unavailable"
+    from agent_efficiency_dashboard.adapters.classifier import build_classifier_from_spec
+    from agent_efficiency_dashboard.adapters.transcript import JsonlTranscriptAdapter
+    from agent_efficiency_dashboard.analysis.harness_behavior import analyze_harness_behavior
+    from agent_efficiency_dashboard.analysis.transcript_diagnostics import analyze_transcript_turns
+
+    tr_adapter = JsonlTranscriptAdapter(default_agent=project or "unknown")
+    norm_turns = []
+    for fp in _resolve_transcript_files(config, paths):
+        if fp.suffix == ".jsonl":
+            batch = tr_adapter.read_turns(fp)
+            if project:
+                norm_turns.extend(
+                    t for t in batch.turns
+                    if t.agent == project or t.parent_agent == project
+                )
+            else:
+                norm_turns.extend(batch.turns)
+
+    resolved_cls = (
+        classifier
+        if classifier is not None
+        else build_classifier_from_spec(config.classifier.to_spec())
+    )
+    resolved_mode = classifier_mode or config.classifier.mode
+    resolved_cand = (
+        candidate_log_path
+        if candidate_log_path is not None
+        else (config.classifier.candidate_log or None)
+    )
+    transcript_diag = analyze_transcript_turns(
+        norm_turns,
+        rollup_parent=cfg.rollup_parent,
+        livelock_repeats=cfg.livelock_repeats,
+        oversized_threshold_chars=cfg.oversized_output_chars,
+        poll_patterns=cfg.poll_patterns or None,
+        classifier=resolved_cls,
+        classifier_mode=resolved_mode,
+        candidate_log_path=resolved_cand,
+    )
+    if resolved_cls is None:
+        transcript_diag.pop("classifier_triage", None)
+    harness_beh = analyze_harness_behavior(
+        norm_turns,
+        harness_adapter=harness_adapter,
+        context_window_tokens=cfg.context_window_tokens,
+        static_context_bytes=cfg.static_context_bytes,
+        idle_gap_seconds=cfg.idle_minutes * 60.0,
+    )
+
     return {
         "schema_diagnostics": schema,
+        "transcript_diagnostics": transcript_diag,
+        "harness_behavior": harness_beh,
         "usage_coverage": schema["usage_coverage"],
         "project_filter": project,
         "sessions_scanned": len(traces),

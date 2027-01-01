@@ -612,3 +612,27 @@ To measure CLI command adoption, output compression, and failure exit codes with
 - Fields: `ts` (UTC ISO-8601), `agent` (or `project`), `cmd`, `exit_code` (int), optional `duration_ms`, `raw_bytes`, `shown_bytes`, `host`, `tool_version`, `id`.
 - Configure multi-host globs in `[telemetry]` (`paths = ["/var/log/cli/*.jsonl"]`) and preferred-vs-raw command groups in `[[adoption]]` (`name`, `preferred = [...]`, `raw = [...]`).
 - `aed telemetry`, `aed brief`, `aed render`, and `aed diff --marker` report per-agent and overall adoption rate (`preferred / (preferred + raw)`), output compression (`shown_bytes / raw_bytes`), failure rate, and top `(command_family, exit_code)` pairs.
+
+## CI adapter metrics and 3-way classifier hook (`aed brief`, `aed diff`)
+
+`ForgeAdapter.fetch_ci_runs` (with `GitHubForgeAdapter` built in) emits canonical `ci_run` JSONL records (`<data-dir>/ci_runs.jsonl` or paths configured under `[ci]`):
+
+- Fields: `id`, `ts`, `project`, `workflow`, `branch`, `conclusion`, `duration_s`, `queue_wait_s`, `reused_or_skipped`, `failure_class` (`none|code_failure|infra_flake|rate_limit|cancelled|unknown`).
+- Configure reuse detection in `[ci]` via `paths`, `reused_patterns`, and `reused_conclusions`.
+- `aed brief` and `aed diff --marker` automatically surface median/p95 `duration_s`, `queue_wait_s`, `reused_or_skipped` rate, and failure rate by class.
+- Optional pluggable 3-way `ClassifierAdapter` (`accept` / `reject` / `grey`) configured in `[classifier]` (`type = "command" | "http" | "plugin" | "deterministic"`, `mode = "shadow" | "active" | "off"`, `candidate_log`). Deterministic rules always run first; only unresolved items route to the adapter, and only `grey` items escalate for optional LLM or human review. When unconfigured, `aed` degrades cleanly to deterministic fallback with zero errors.
+
+## Normalized transcript diagnostics and `HarnessAdapter` (`aed sessions`)
+
+`TranscriptAdapter` (`JsonlTranscriptAdapter` built in) normalizes heterogeneous transcript JSONL into `TranscriptTurnRecord` (`session_id`, `agent`, `parent_agent`, `ts`, `tool`, `cmd_norm`, `result_chars`, `ok`, `err_sig`, `txt`, `err`) with optional `parent_agent` rollup:
+
+- **Failure signatures & true retry livelocks:** groups failures by `(tool, cmd_norm, err_sig)` and separates true retry livelocks (same `(tool, cmd_norm)` or `(tool, err_sig)` repeating `>= livelock_repeats` times without an intervening edit) from normal edit-test cycles.
+- **Oversized outputs & polling:** reports share of `result_chars` from outputs `>= oversized_output_chars` (default `4000`) with top drivers, plus `poll_calls` broken down by `(tool, target)`.
+- **`HarnessAdapter` & compaction detection:** uses measured signals (`compaction_source = "measured"`) when explicit compaction markers or `context_window_used`/`input_tokens` drops exist, and falls back to agent-agnostic estimation (`compaction_source = "estimated"`) against `[sessions].context_window_tokens` (combining static context, dynamic tool bytes, summary markers, and post-threshold re-reads). Also reports static-context tax share and idle gaps.
+
+## Priors finding lifecycle (`aed priors-review`)
+
+`aed priors-review --persist` tracks per-finding lifecycle in `<data-dir>/priors-state.json`:
+
+- Persists `first_seen`, `age_days`, status (`new | persisting | resolved | regressed`), and `realized_bytes_saved` when a flagged file shrinks or a finding clears.
+- Semantic checks route through the optional 3-way `[classifier]` adapter when configured, logging anonymized candidates to `candidate_log` and escalating only `grey` items.
