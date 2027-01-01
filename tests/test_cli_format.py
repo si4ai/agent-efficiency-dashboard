@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -38,8 +39,12 @@ def _run(argv: list[str], capsys) -> str:
 
 
 def _stable(text: str) -> list[str]:
-    # drop lines that carry the generation timestamp so runs compare equal.
-    return [line for line in text.splitlines() if "generated:" not in line]
+    # drop or normalize lines that carry wall-clock timestamps so runs compare equal.
+    return [
+        re.sub(r"^# refresh \([^)]+\)$", "# refresh (<normalized>)", line)
+        for line in text.splitlines()
+        if "generated:" not in line
+    ]
 
 
 @pytest.mark.parametrize("cmd", COMMANDS)

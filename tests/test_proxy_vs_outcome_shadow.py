@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from clock_helpers import normalize_clock_fields
+
 from agent_efficiency_dashboard.analysis import shadow_candidate_inputs as inputs
 from agent_efficiency_dashboard.analysis import shadow_candidates as candidates
 from agent_efficiency_dashboard.analysis import shadow_classifiers as shadow
@@ -168,10 +170,7 @@ def _priors_fixture(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def _stable(text: str) -> object:
-    data = json.loads(text)
-    if isinstance(data, dict):
-        data["generated_at"] = "<normalized>"
-    return data
+    return normalize_clock_fields(json.loads(text))
 
 
 def _read_rows(path: Path) -> list[dict]:
