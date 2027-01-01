@@ -60,6 +60,27 @@ def _opt_ts(data: dict[str, Any], key: str) -> datetime | None:
         raise SchemaValidationError(f"invalid timestamp for {key}: {raw!r}") from exc
 
 
+
+def _req_bool(data: dict[str, Any], key: str) -> bool:
+    if key not in data or data[key] is None:
+        raise SchemaValidationError(f"missing required boolean field: {key}")
+    raw = data[key]
+    if not isinstance(raw, bool):
+        raise SchemaValidationError(f"field must be a boolean: {key}")
+    return raw
+
+
+def _opt_bool(data: dict[str, Any], key: str, default: bool) -> bool:
+    if key not in data:
+        return default
+    raw = data[key]
+    if raw is None:
+        return default
+    if not isinstance(raw, bool):
+        raise SchemaValidationError(f"field must be a boolean: {key}")
+    return raw
+
+
 def _req_float(data: dict[str, Any], key: str) -> float:
     if key not in data or data[key] is None or isinstance(data[key], bool):
         raise SchemaValidationError(f"missing numeric field: {key}")
@@ -231,8 +252,8 @@ class OutcomeRecord:
             ts=_req_ts(data, "ts"),
             project=_req_str(data, "project"),
             kind=_req_str(data, "kind"),
-            verified=bool(data.get("verified", True)),
-            reopened_or_reverted=bool(data.get("reopened_or_reverted", False)),
+            verified=_req_bool(data, "verified"),
+            reopened_or_reverted=_opt_bool(data, "reopened_or_reverted", False),
             started_at=_opt_ts(data, "started_at"),
             pr_opened_at=_opt_ts(data, "pr_opened_at"),
             ci_active_s=_opt_float(data, "ci_active_s"),
@@ -303,7 +324,7 @@ class CiRunRecord:
             conclusion=_req_str(data, "conclusion"),
             duration_s=_req_float(data, "duration_s"),
             queue_wait_s=_opt_float(data, "queue_wait_s") or 0.0,
-            reused_or_skipped=bool(data.get("reused_or_skipped", False)),
+            reused_or_skipped=_opt_bool(data, "reused_or_skipped", False),
             failure_class=_opt_str(data, "failure_class"),
             dims=_dims(data),
         )
@@ -388,14 +409,14 @@ class TranscriptTurnRecord:
             tool=_opt_str(data, "tool"),
             cmd_norm=_opt_str(data, "cmd_norm"),
             result_chars=_opt_int(data, "result_chars") or 0,
-            ok=bool(data.get("ok", True)),
+            ok=_opt_bool(data, "ok", True),
             err_sig=_opt_str(data, "err_sig"),
             txt=_opt_str(data, "txt"),
             err=_opt_str(data, "err"),
             context_window_tokens=_opt_int(data, "context_window_tokens"),
             context_window_used=_opt_int(data, "context_window_used"),
             static_context_bytes=_opt_int(data, "static_context_bytes"),
-            compaction_event=bool(data.get("compaction_event", False)),
+            compaction_event=_opt_bool(data, "compaction_event", False),
             compaction_source=_opt_str(data, "compaction_source"),
             input_tokens=_opt_int(data, "input_tokens"),
             output_tokens=_opt_int(data, "output_tokens"),

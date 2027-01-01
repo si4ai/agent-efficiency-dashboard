@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -144,6 +145,61 @@ class NoOpIngestAdapter(BaseIngestAdapter):
         return IngestResult(records=[], cursor=dict(cursor or {}))
 
 
+
+
+def complete_line_bytes(chunk: bytes) -> bytes:
+    """return the prefix of chunk that ends at the last newline.
+
+    a trailing fragment without a newline is an unfinished line and is left
+    for a later ingest pass.
+    """
+    if not chunk or chunk.endswith(b"\n"):
+        return chunk
+    end = chunk.rfind(b"\n")
+    return chunk[: end + 1] if end >= 0 else b""
+
+
+def read_complete_text(path: Path) -> str:
+    """read a text source, excluding an unfinished trailing line."""
+    return complete_line_bytes(path.read_bytes()).decode("utf-8", errors="replace")
+
+
+def prefix_digest(path: Path, upto: int) -> str:
+    """sha256 of the first upto bytes, used as a cursor content fingerprint."""
+    digest = hashlib.sha256()
+    remaining = max(0, int(upto))
+    with path.open("rb") as fh:
+        while remaining:
+            chunk = fh.read(min(65536, remaining))
+            if not chunk:
+                break
+            digest.update(chunk)
+            remaining -= len(chunk)
+    return digest.hexdigest()
+
+
+def file_cursor_start(path: Path, cursor: dict[str, Any] | None, offset: int, size: int, st_ino: int, st_dev: int) -> int:
+    """return the byte offset to resume from, or 0 when the file was replaced."""
+    if offset < 0 or offset > size:
+        return 0
+    cur = cursor or {}
+    if "file_ino" in cur and int(cur["file_ino"]) != int(st_ino):
+        return 0
+    if "file_dev" in cur and int(cur["file_dev"]) != int(st_dev):
+        return 0
+    if "prefix_sha256" in cur and str(cur["prefix_sha256"]) != prefix_digest(path, offset):
+        return 0
+    return offset
+
+
+def attach_file_identity(cursor: dict[str, Any], *, st_ino: int, st_dev: int, path: Path, offset: int) -> dict[str, Any]:
+    out = dict(cursor)
+    out["file_ino"] = int(st_ino)
+    out["file_dev"] = int(st_dev)
+    out["prefix_sha256"] = prefix_digest(path, offset)
+    return out
+
+
 class JsonlIngestAdapter(BaseIngestAdapter):
     """incremental canonical JSONL ingester backed by DedupeLedger."""
 
@@ -164,20 +220,20 @@ class JsonlIngestAdapter(BaseIngestAdapter):
         if not path.exists():
             return IngestResult(
                 records=[],
-                cursor=ledger.to_cursor(),
+                cursor=dict(cursor or {}),
                 warnings=[f"source file not found: {path}"],
             )
 
-        size = path.stat().st_size
-        start_offset = ledger.offset if 0 <= ledger.offset <= size else 0
+        st = path.stat()
+        start_offset = file_cursor_start(path, cursor, ledger.offset, st.st_size, st.st_ino, st.st_dev)
         parsed: list[CanonicalRecord] = []
         parse_errors = 0
         warnings: list[str] = []
 
         with path.open("rb") as fh:
             fh.seek(start_offset)
-            raw_bytes = fh.read()
-            next_offset = fh.tell()
+            raw_bytes = complete_line_bytes(fh.read())
+        next_offset = start_offset + len(raw_bytes)
 
         for lineno, line in enumerate(raw_bytes.decode("utf-8", errors="replace").splitlines(), start=1):
             text = line.strip()
@@ -195,7 +251,13 @@ class JsonlIngestAdapter(BaseIngestAdapter):
         new_records, skipped = ledger.filter_new(parsed, default_record_id)
         return IngestResult(
             records=new_records,
-            cursor=ledger.to_cursor(),
+            cursor=attach_file_identity(
+                ledger.to_cursor(),
+                st_ino=st.st_ino,
+                st_dev=st.st_dev,
+                path=path,
+                offset=next_offset,
+            ),
             skipped_duplicates=skipped,
             parse_errors=parse_errors,
             warnings=warnings,

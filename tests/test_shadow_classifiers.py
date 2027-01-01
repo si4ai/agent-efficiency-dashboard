@@ -101,15 +101,27 @@ def _sessions_fixture(tmp_path: Path) -> Path:
     return transcript
 
 
+_CLOCK_KEYS = {"generated_at", "first_seen"}
+
+
+def _normalize_clock_fields(value: object) -> object:
+    if isinstance(value, dict):
+        return {
+            key: ("<normalized>" if key in _CLOCK_KEYS else _normalize_clock_fields(item))
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_normalize_clock_fields(item) for item in value]
+    return value
+
+
 def _stable_output(text: str) -> object:
-    """parse JSON output with generated_at normalized; priors-review stamps the wall clock."""
+    """parse JSON output with wall-clock timestamps normalized."""
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
         return text
-    if isinstance(data, dict) and "generated_at" in data:
-        data["generated_at"] = "<normalized>"
-    return data
+    return _normalize_clock_fields(data)
 
 
 def test_default_priors_review_and_sessions_shadow_on_and_off_opt_out(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -123,7 +135,7 @@ def test_default_priors_review_and_sessions_shadow_on_and_off_opt_out(tmp_path: 
     assert main(base + ["--classifier-mode", "shadow"]) == 0
     explicit = capsys.readouterr()
     assert json.loads(default.out)["findings"] == json.loads(off.out)["findings"]
-    assert default.out == explicit.out
+    assert _stable_output(default.out) == _stable_output(explicit.out)
     assert (data_dir / "shadow").exists()
 
     transcript = _sessions_fixture(tmp_path)
@@ -134,7 +146,7 @@ def test_default_priors_review_and_sessions_shadow_on_and_off_opt_out(tmp_path: 
     default_sessions = capsys.readouterr()
     assert main(sbase + ["--classifier-mode", "shadow"]) == 0
     shadow_sessions = capsys.readouterr()
-    assert default_sessions.out == off_sessions.out == shadow_sessions.out
+    assert _stable_output(default_sessions.out) == _stable_output(off_sessions.out) == _stable_output(shadow_sessions.out)
 
 def test_shadow_mode_writes_rows_without_changing_output(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
