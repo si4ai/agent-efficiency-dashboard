@@ -38,11 +38,17 @@ on:
         default: false
 permissions:
   contents: read
+  actions: read
+  checks: read
+  pull-requests: read
 jobs:
   pytest_os:
     permissions:
       contents: read
-    uses: si4ai/.github/.github/workflows/pytest_os.yml@18991fb34b994b8f343caa91aa1754c360342a06
+      actions: read
+      checks: read
+      pull-requests: read
+    uses: si4ai/.github/.github/workflows/pytest_os.yml@5e6ca1e758c6caf598e508f8ccf95707f35ee77c
     with:
       python_versions: ${{ inputs.python_versions || '["3.10", "3.13"]' }}
       install_cmd: pip install -e ".[dev]"
