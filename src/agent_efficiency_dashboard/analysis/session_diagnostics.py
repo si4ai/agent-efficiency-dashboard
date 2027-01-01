@@ -462,6 +462,10 @@ def analyze_sessions(
 ) -> dict[str, Any]:
     cfg = config.sessions.with_overrides(overrides or {})
     traces, warnings = load_traces(config, paths=paths, project=project)
+    from agent_efficiency_dashboard.analysis.shadow_candidate_inputs import load_sessions
+    from agent_efficiency_dashboard.analysis.transcript_schema import diagnose_transcripts
+
+    schema = diagnose_transcripts(load_sessions(config, paths=paths, project=project))
     totals = {"uncached": 0.0, "cache_write": 0.0, "cache_read": 0.0}
     usage_turns = 0
     sessions_with_usage = 0
@@ -508,12 +512,21 @@ def analyze_sessions(
         + totals["cache_write"] * cfg.weight_cache_write
         + totals["cache_read"] * cfg.weight_cache_read
     )
-    if traces and sessions_with_usage == 0:
+    usage_absent = bool(traces) and sessions_with_usage == 0
+    if usage_absent:
         warnings.append(
             "no usage fields found in these transcripts; input token split is unavailable "
             "and idle cache rewrites cannot be confirmed"
         )
+    warnings.extend(m for m in schema["messages"] if m not in warnings)
+    # usage-based flags that could not be evaluated are unavailable, not a measured zero
+    reported_counts: dict[str, Any] = dict(counts)
+    if usage_absent or schema["status"] == "no_input":
+        reported_counts["cache_idle_rewrite"] = "unavailable"
+        reported_counts["compaction_cliff"] = "unavailable"
     return {
+        "schema_diagnostics": schema,
+        "usage_coverage": schema["usage_coverage"],
         "project_filter": project,
         "sessions_scanned": len(traces),
         "sessions_with_usage": sessions_with_usage,
@@ -538,7 +551,7 @@ def analyze_sessions(
         },
         "thresholds": cfg.to_dict(),
         "idle_gaps_without_usage": idle_unmeasured,
-        "flag_counts": counts,
+        "flag_counts": reported_counts,
         "flags": flags,
         "sessions": sessions,
         "warnings": warnings,

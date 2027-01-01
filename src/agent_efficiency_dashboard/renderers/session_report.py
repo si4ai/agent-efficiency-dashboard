@@ -85,6 +85,8 @@ def render_sessions_markdown(data: dict[str, Any], *, mermaid: bool = False) -> 
         f"- compaction_spike_ratio: {_n(th['compaction_spike_ratio'])}",
         f"- livelock_repeats: {_n(th['livelock_repeats'])}",
     ])
+    if data.get("usage_coverage") == "partial":
+        lines.extend(["", f"- usage coverage: partial ({data['sessions_with_usage']} of {data['sessions_scanned']} sessions carry usage)"])
     if data.get("warnings"):
         lines.extend(["", "## warnings", ""])
         for w in data["warnings"]:
@@ -104,6 +106,11 @@ def render_sessions_section(data: dict[str, Any]) -> list[str]:
         f"- input tokens: uncached {_n(tok['uncached'])}, cache_write {_n(tok['cache_write'])}, cache_read {_n(tok['cache_read'])} | weighted cost {_n(data['weighted_cost']['total'])}",
         f"- flags: cache idle rewrites {counts['cache_idle_rewrite']}, compaction cliffs {counts['compaction_cliff']}, tool-error livelocks {counts['tool_error_livelock']}",
     ]
+    if data.get("usage_coverage") == "partial":
+        lines.append(f"- usage coverage: partial ({data['sessions_with_usage']} of {data['sessions_scanned']} sessions carry usage)")
+    for w in data.get("schema_diagnostics", {}).get("messages", []):
+        if not w.startswith("no transcript input"):
+            lines.append(f"- {w}")
     for f in data["flags"][:10]:
         lines.append(f"- {f['kind']}: {f['project']} / {f['session']} turn {f['turn']}")
     if len(data["flags"]) > 10:

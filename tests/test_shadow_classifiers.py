@@ -112,46 +112,29 @@ def _stable_output(text: str) -> object:
     return data
 
 
-def test_default_priors_review_and_sessions_unchanged(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_default_priors_review_and_sessions_shadow_on_and_off_opt_out(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     cfg, data_dir = _priors_fixture(tmp_path)
-    rc = main(["priors-review", "--config", str(cfg), "--data-dir", str(data_dir), "--json"])
-    assert rc == 0
-    baseline = capsys.readouterr()
-    rc = main([
-        "priors-review",
-        "--config",
-        str(cfg),
-        "--data-dir",
-        str(data_dir),
-        "--json",
-        "--classifier-mode",
-        "off",
-    ])
-    assert rc == 0
-    again = capsys.readouterr()
-    assert json.loads(baseline.out)["findings"] == json.loads(again.out)["findings"]
-    assert baseline.err == again.err
+    base = ["priors-review", "--config", str(cfg), "--data-dir", str(data_dir), "--json"]
+    assert main(base + ["--classifier-mode", "off"]) == 0
+    off = capsys.readouterr()
     assert not (data_dir / "shadow").exists()
+    assert main(base) == 0
+    default = capsys.readouterr()
+    assert main(base + ["--classifier-mode", "shadow"]) == 0
+    explicit = capsys.readouterr()
+    assert json.loads(default.out)["findings"] == json.loads(off.out)["findings"]
+    assert default.out == explicit.out
+    assert (data_dir / "shadow").exists()
 
     transcript = _sessions_fixture(tmp_path)
-    rc = main(["sessions", "--transcript", str(transcript), "--data-dir", str(data_dir), "--json"])
-    assert rc == 0
-    base_sessions = capsys.readouterr()
-    rc = main([
-        "sessions",
-        "--transcript",
-        str(transcript),
-        "--data-dir",
-        str(data_dir),
-        "--json",
-        "--classifier-mode",
-        "off",
-    ])
-    assert rc == 0
+    sbase = ["sessions", "--transcript", str(transcript), "--data-dir", str(data_dir), "--json"]
+    assert main(sbase + ["--classifier-mode", "off"]) == 0
     off_sessions = capsys.readouterr()
-    assert base_sessions.out == off_sessions.out
-    assert base_sessions.err == off_sessions.err
-
+    assert main(sbase) == 0
+    default_sessions = capsys.readouterr()
+    assert main(sbase + ["--classifier-mode", "shadow"]) == 0
+    shadow_sessions = capsys.readouterr()
+    assert default_sessions.out == off_sessions.out == shadow_sessions.out
 
 def test_shadow_mode_writes_rows_without_changing_output(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
