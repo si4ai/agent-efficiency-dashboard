@@ -8,6 +8,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 from agent_efficiency_dashboard.collectors.command import CommandCollector
 from agent_efficiency_dashboard.collectors.command_logs import CommandLogsCollector
 from agent_efficiency_dashboard.collectors.csv import CsvCollector
@@ -168,3 +170,52 @@ def test_command_logs_collector_files_json_and_sqlite(tmp_path: Path) -> None:
     assert "command_failed" in metrics
     res2 = CommandLogsCollector(cfg2).collect(res.cursor, NOW)
     assert res2.points == []
+
+
+
+@pytest.mark.parametrize("kind", ["jsonl", "csv"])
+@pytest.mark.parametrize("separator", [b"\n", b"\r\n"])
+def test_metric_collectors_read_valid_final_records_and_hold_truncated_ones(
+    tmp_path: Path, kind: str, separator: bytes
+) -> None:
+    path = tmp_path / "metrics"
+    cfg = CollectorConfig(
+        name="metrics",
+        type=kind,
+        project="demo",
+        path=str(path),
+        timestamp_field="ts",
+        metrics=(MetricSpec(name="count", field="val"),),
+    )
+    if kind == "jsonl":
+        collector = JsonlCollector(cfg)
+        header = b""
+        first_line = b'{"ts":"2026-12-25T10:00:00Z","val":1}'
+        second_line = b'{"ts":"2026-12-25T10:00:00Z","val":2}'
+        cut = -1
+    else:
+        collector = CsvCollector(cfg)
+        header = b"ts,val\n"
+        first_line = b"2026-12-25T10:00:00Z,1"
+        second_line = b'2026-12-25T10:00:00Z,"2"'
+        cut = -1
+
+    path.write_bytes(header + first_line)
+    first = collector.collect({}, NOW)
+    assert [p.value for p in first.points] == [1]
+    assert first.cursor["offset"] == path.stat().st_size
+    assert collector.collect(first.cursor, NOW).points == []
+
+    with path.open("ab") as fh:
+        fh.write(separator + second_line[:cut])
+    partial = collector.collect(first.cursor, NOW)
+    assert partial.points == []
+    assert partial.warnings == []
+
+    with path.open("ab") as fh:
+        fh.write(second_line[cut:])
+    completed = collector.collect(partial.cursor, NOW)
+    assert [p.value for p in completed.points] == [2]
+    assert completed.cursor["offset"] == path.stat().st_size
+    assert completed.cursor["line"] == 2
+    assert collector.collect(completed.cursor, NOW).points == []

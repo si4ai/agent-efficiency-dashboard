@@ -605,6 +605,8 @@ Deterministic `aed ingest` adapters (configured via `[[ingest]]` in `aed.toml` o
 - `jsonl` / `jsonl_map`: direct or dotted `field_map` JSONL parser.
 - `command`: runs a user command emitting JSONL lines on stdout.
 
+The `jsonl`, `jsonl_map`, `csv`, and `regex` adapters, and the `jsonl` and `csv` metric collectors, ingest a complete final record even when the file has no trailing newline. An incomplete final record is held until a later read completes it. JSON adapters accept boolean values for boolean fields; `jsonl_map` also accepts the strings `true` and `false` and rejects numeric values. CSV and regex accept text boolean values.
+
 ## out-of-band CLI telemetry (`AED_TELEMETRY_PATH`, `aed telemetry`)
 
 To measure CLI command adoption, output compression, and failure exit codes with zero agent-facing CLI surface area, tools append one canonical `cli_event` JSONL line on exit when the shared environment variable `AED_TELEMETRY_PATH` is set (fail-open no-op when unset):

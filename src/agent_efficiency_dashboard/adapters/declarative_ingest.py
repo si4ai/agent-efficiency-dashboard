@@ -21,6 +21,9 @@ from agent_efficiency_dashboard.adapters.ingest import (
     BaseIngestAdapter,
     DedupeLedger,
     IngestResult,
+    complete_line_bytes,
+    csv_quotes_complete,
+    is_complete_json,
     read_complete_text,
     default_record_id,
 )
@@ -47,12 +50,30 @@ def _coerce_bool(val: Any) -> bool:
     return str(val).strip().lower() in ("1", "true", "yes", "y")
 
 
+_BOOLEAN_FIELDS = {
+    "outcome": ("verified", "reopened_or_reverted"),
+    "ci_run": ("reused_or_skipped",),
+    "transcript_turn": ("ok", "compaction_event"),
+}
+
+
+def _parse_json_bool(field_name: str, val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        text = val.strip().lower()
+        if text in ("true", "false"):
+            return text == "true"
+    raise SchemaValidationError(f"field must be a boolean: {field_name}")
+
+
 def _apply_mapping(
     raw_row: dict[str, Any],
     *,
     field_map: dict[str, str],
     defaults: dict[str, Any],
     record_kind: str,
+    json_values: bool = False,
 ) -> dict[str, Any]:
     out: dict[str, Any] = dict(defaults)
     if field_map:
@@ -65,7 +86,11 @@ def _apply_mapping(
             if v is not None and v != "":
                 out[str(k)] = v
 
-    if record_kind == "outcome":
+    if json_values:
+        for field_name in _BOOLEAN_FIELDS.get(record_kind, ()):
+            if field_name in out:
+                out[field_name] = _parse_json_bool(field_name, out[field_name])
+    elif record_kind == "outcome":
         if "verified" in out:
             out["verified"] = _coerce_bool(out["verified"])
         if "reopened_or_reverted" in out:
@@ -123,7 +148,8 @@ class RegexLogIngestAdapter(BaseIngestAdapter):
         parsed: list[CanonicalRecord] = []
         parse_errors = 0
         warnings: list[str] = []
-        for lineno, raw_line in enumerate(read_complete_text(path).splitlines(keepends=True), start=1):
+        text = read_complete_text(path, lambda tail: self.pattern.search(tail.rstrip("\r\n")) is not None)
+        for lineno, raw_line in enumerate(text.splitlines(keepends=True), start=1):
             line = raw_line.rstrip("\r\n")
             if not line.strip():
                 continue
@@ -156,6 +182,40 @@ class CsvIngestAdapter(BaseIngestAdapter):
 
     name = "csv"
 
+    def _read_source(self, path: Path) -> str:
+        raw = path.read_bytes()
+        prefix = complete_line_bytes(raw)
+        full = raw.decode("utf-8", errors="replace")
+        if len(prefix) == len(raw):
+            return full
+
+        # track logical CSV rows, including quoted fields that span newlines.
+        parts = full.split("\n")
+        physical = [part + "\n" for part in parts[:-1]]
+        physical.append(parts[-1])
+        reader = csv.reader(physical, delimiter=self.delimiter)
+        header = next(reader, None)
+        start = reader.line_num
+        if header is None or start >= len(physical):
+            return prefix.decode("utf-8", errors="replace")
+        for _row in reader:
+            if reader.line_num >= len(physical):
+                break
+            start = reader.line_num
+        tail = "".join(physical[start:])
+        final_rows = (
+            list(csv.reader(io.StringIO(tail), delimiter=self.delimiter))
+            if csv_quotes_complete(tail, self.delimiter)
+            else []
+        )
+        if (
+            len(final_rows) == 1
+            and final_rows[0]
+            and len(final_rows[0]) == len(header)
+        ):
+            return full
+        return "".join(physical[:start])
+
     def __init__(
         self,
         *,
@@ -186,7 +246,7 @@ class CsvIngestAdapter(BaseIngestAdapter):
         parsed: list[CanonicalRecord] = []
         parse_errors = 0
         warnings: list[str] = []
-        reader = csv.DictReader(io.StringIO(read_complete_text(path)), delimiter=self.delimiter)
+        reader = csv.DictReader(io.StringIO(self._read_source(path)), delimiter=self.delimiter)
         for lineno, raw_row in enumerate(reader, start=2):
             row = _apply_mapping(
                 raw_row,
@@ -242,7 +302,7 @@ class JsonlFieldMapIngestAdapter(BaseIngestAdapter):
         parsed: list[CanonicalRecord] = []
         parse_errors = 0
         warnings: list[str] = []
-        for lineno, raw_line in enumerate(read_complete_text(path).splitlines(keepends=True), start=1):
+        for lineno, raw_line in enumerate(read_complete_text(path, is_complete_json).splitlines(keepends=True), start=1):
             line = raw_line.strip()
             if not line:
                 continue
@@ -255,6 +315,7 @@ class JsonlFieldMapIngestAdapter(BaseIngestAdapter):
                     field_map=self.field_map,
                     defaults=self.defaults,
                     record_kind=self.record_kind,
+                    json_values=True,
                 )
                 parsed.append(parse_record(self.record_kind, row))
             except (json.JSONDecodeError, SchemaValidationError) as exc:
@@ -334,6 +395,7 @@ class CommandIngestAdapter(BaseIngestAdapter):
                     field_map=self.field_map,
                     defaults=self.defaults,
                     record_kind=self.record_kind,
+                    json_values=True,
                 )
                 parsed.append(parse_record(self.record_kind, row))
             except (json.JSONDecodeError, SchemaValidationError) as exc:

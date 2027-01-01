@@ -101,7 +101,7 @@ def _sessions_fixture(tmp_path: Path) -> Path:
     return transcript
 
 
-_CLOCK_KEYS = {"generated_at", "first_seen"}
+_CLOCK_KEYS = {"generated_at", "first_seen", "last_seen", "resolved_at", "age_days"}
 
 
 def _normalize_clock_fields(value: object) -> object:
@@ -134,7 +134,9 @@ def test_default_priors_review_and_sessions_shadow_on_and_off_opt_out(tmp_path: 
     default = capsys.readouterr()
     assert main(base + ["--classifier-mode", "shadow"]) == 0
     explicit = capsys.readouterr()
-    assert json.loads(default.out)["findings"] == json.loads(off.out)["findings"]
+    assert _normalize_clock_fields(json.loads(default.out)["findings"]) == _normalize_clock_fields(
+        json.loads(off.out)["findings"]
+    )
     assert _stable_output(default.out) == _stable_output(explicit.out)
     assert (data_dir / "shadow").exists()
 

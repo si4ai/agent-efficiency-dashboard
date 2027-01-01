@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from agent_efficiency_dashboard.collectors.base import CollectResult, CollectorAdapter, CollectorError
+from agent_efficiency_dashboard.collectors.base import CollectResult, CollectorAdapter, CollectorError, read_collector_chunk
 
 
 class JsonlCollector(CollectorAdapter):
@@ -27,10 +27,17 @@ class JsonlCollector(CollectorAdapter):
         if (cur.get("inode") is not None and cur.get("inode") != st.st_ino) or st.st_size < offset:
             offset, line_no = 0, 0
         with path.open("rb") as fh:
-            fh.seek(offset)
-            chunk = fh.read()
+            offset, chunk = read_collector_chunk(fh, offset)
         end = chunk.rfind(b"\n")
         complete = chunk[: end + 1] if end >= 0 else b""
+        tail = chunk[len(complete) :]
+        if tail:
+            try:
+                final_obj = json.loads(tail.decode("utf-8", errors="replace"))
+            except ValueError:
+                final_obj = None
+            if isinstance(final_obj, dict):
+                complete = chunk
         text = complete.decode("utf-8", errors="replace")
         records: list[tuple[str, dict[str, Any]]] = []
         for raw_line in text.splitlines():
