@@ -31,7 +31,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from agent_efficiency_dashboard.clock import iso, now_utc
+from agent_efficiency_dashboard.adapters.classifier import (
+    ClassificationItem,
+    ClassifierAdapter,
+    build_classifier_from_spec,
+    classify_with_fallback,
+)
+from agent_efficiency_dashboard.clock import iso, now_utc, parse_time
 from agent_efficiency_dashboard.config import Config, PriorsAgentConfig
 from agent_efficiency_dashboard.analysis.semantic_reviewer import (
     SEMANTIC_CHECKS,
@@ -487,30 +493,198 @@ def _is_json_config_line(path: Path, stripped: str) -> bool:
 class PriorsReviewAnalyzer:
     """Runs high-signal quantitative priors and skills review checks across configured agents."""
 
-    def __init__(self, config: Config, semantic_reviewer: SemanticReviewer | None = None) -> None:
+    def __init__(
+        self,
+        config: Config,
+        semantic_reviewer: SemanticReviewer | None = None,
+        *,
+        classifier_adapter: ClassifierAdapter | None = None,
+        classifier_mode: str | None = None,
+        candidate_log_path: str | Path | None = None,
+    ) -> None:
         self.config = config
         self.semantic_reviewer = semantic_reviewer or build_semantic_reviewer(config.priors.semantic_reviewer)
+        self.classifier_adapter = (
+            classifier_adapter
+            if classifier_adapter is not None
+            else build_classifier_from_spec(config.classifier.to_spec())
+        )
+        self.classifier_mode = classifier_mode or config.classifier.mode
+        self.candidate_log_path: str | Path | None = (
+            candidate_log_path
+            if candidate_log_path is not None
+            else (config.classifier.candidate_log or None)
+        )
 
-    def _load_previous_ids(self) -> set[str]:
+    def _load_previous_state(self) -> dict[str, dict[str, Any]]:
         state_file = self.config.data_dir / "priors-state.json"
         if not state_file.exists():
-            return set()
+            return {}
         try:
             data = json.loads(state_file.read_text(encoding="utf-8"))
-            return set(data.get("finding_ids", []))
         except (OSError, json.JSONDecodeError):
-            return set()
+            return {}
+        records: dict[str, dict[str, Any]] = {}
+        raw_findings = data.get("findings")
+        if isinstance(raw_findings, dict):
+            for fid, entry in raw_findings.items():
+                if isinstance(entry, dict):
+                    records[str(fid)] = dict(entry)
+        for fid in data.get("finding_ids", []):
+            key = str(fid)
+            if key not in records:
+                records[key] = {"status": "new"}
+        return records
 
-    def _save_current_ids(self, ids: list[str]) -> None:
+    def _load_previous_ids(self) -> set[str]:
+        state = self._load_previous_state()
+        return {
+            fid for fid, entry in state.items()
+            if entry.get("status") != "resolved"
+        }
+
+    def _save_current_state(
+        self,
+        ids: list[str],
+        lifecycle: dict[str, dict[str, Any]],
+    ) -> None:
         state_file = self.config.data_dir / "priors-state.json"
         try:
             state_file.parent.mkdir(parents=True, exist_ok=True)
             state_file.write_text(
-                json.dumps({"finding_ids": sorted(set(ids))}, indent=2, sort_keys=True) + "\n",
+                json.dumps(
+                    {
+                        "finding_ids": sorted(set(ids)),
+                        "findings": lifecycle,
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n",
                 encoding="utf-8",
             )
         except OSError:
             pass
+
+    def _run_classifier_triage(
+        self,
+        *,
+        statements: list[dict[str, Any]],
+        deterministic_findings: list[dict[str, Any]],
+        window_label: str,
+        status_for: Any,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """route semantic priors checks through the generic optional 3-way ClassifierAdapter."""
+        mode = self.classifier_mode
+        if mode == "off":
+            return (
+                {
+                    "mode": "off",
+                    "status": "off",
+                    "evaluated": 0,
+                    "counts": {"accept": 0, "reject": 0, "grey": 0},
+                    "grey_items": [],
+                    "accepted_items": [],
+                },
+                [],
+            )
+
+        det_keys = {(f.get("path", ""), f.get("line_start")) for f in deterministic_findings}
+        items: list[ClassificationItem] = []
+        stmt_by_id: dict[str, dict[str, Any]] = {}
+        for idx, stmt in enumerate(statements):
+            if (stmt.get("path", ""), stmt.get("line")) in det_keys:
+                continue
+            iid = f"{stmt.get('path', 'unknown')}:{stmt.get('line', idx)}"
+            stmt_by_id[iid] = stmt
+            items.append(
+                ClassificationItem(
+                    item_id=iid,
+                    domain="priors_semantic",
+                    text=str(stmt.get("text") or ""),
+                    features={
+                        "path": str(stmt.get("path") or ""),
+                        "kind": str(stmt.get("kind") or ""),
+                        "agent": str(stmt.get("agent") or ""),
+                    },
+                    status_quo_label="ok",
+                )
+            )
+
+        counts = {"accept": 0, "reject": 0, "grey": 0}
+        grey_items: list[dict[str, Any]] = []
+        accepted_items: list[dict[str, Any]] = []
+        emitted_findings: list[dict[str, Any]] = []
+
+        if items:
+            results = classify_with_fallback(
+                self.classifier_adapter,
+                items,
+                candidate_log_path=self.candidate_log_path,
+            )
+            for item, res in zip(items, results):
+                counts[res.verdict] = counts.get(res.verdict, 0) + 1
+                stmt = stmt_by_id[item.item_id]
+                if res.verdict == "grey":
+                    grey_items.append({
+                        "item_id": item.item_id,
+                        "path": stmt.get("path", ""),
+                        "line": stmt.get("line"),
+                        "label": res.label,
+                        "confidence": res.confidence,
+                        "source": res.source,
+                    })
+                elif res.verdict == "accept":
+                    accepted_items.append({
+                        "item_id": item.item_id,
+                        "path": stmt.get("path", ""),
+                        "line": stmt.get("line"),
+                        "label": res.label,
+                        "confidence": res.confidence,
+                        "source": res.source,
+                    })
+                    if mode == "active":
+                        spath = str(stmt.get("path") or "")
+                        sline = stmt.get("line")
+                        stext = str(stmt.get("text") or "")
+                        fid = _stable_id(res.label, spath, sline, stext[:40])
+                        finding = _make_finding(
+                            check=res.label,
+                            path=spath,
+                            line_start=sline,
+                            line_end=sline,
+                            excerpt=stext,
+                            evidence={
+                                "window": window_label,
+                                "verdict": res.verdict,
+                                "confidence": res.confidence,
+                                "classifier_source": res.source,
+                            },
+                            ladder_tier=4,
+                            action=f"review classifier-flagged {res.label} statement and consolidate or trim.",
+                            estimated_bytes_saved=len(stext.encode("utf-8")),
+                            low_n=False,
+                            owner=str(stmt.get("owner") or "unassigned"),
+                            status=status_for(fid),
+                            adds_prose=False,
+                            confidence="candidate",
+                            agent=str(stmt.get("agent") or "unknown"),
+                            key=stext[:40],
+                        )
+                        finding["source"] = "classifier"
+                        emitted_findings.append(finding)
+
+        return (
+            {
+                "mode": mode,
+                "status": "configured" if self.classifier_adapter is not None else "fallback",
+                "evaluated": len(items),
+                "counts": counts,
+                "grey_items": grey_items[:20],
+                "accepted_items": accepted_items[:20],
+            },
+            emitted_findings,
+        )
 
     def _run_semantic_review(
         self,
@@ -597,7 +771,9 @@ class PriorsReviewAnalyzer:
         base_dir = self.config.config_path.parent if self.config.config_path else Path.cwd()
         pconf = self.config.priors
         min_n = max(1, pconf.min_samples)
-        prev_ids = self._load_previous_ids()
+        prev_state = self._load_previous_state()
+        prev_ids = {fid for fid, entry in prev_state.items() if entry.get("status") != "resolved"}
+        prev_resolved_ids = {fid for fid, entry in prev_state.items() if entry.get("status") == "resolved"}
 
         resolved_help: dict[str, str] = dict(help_texts or {})
         for tool_name, cmd in pconf.help_commands.items():
@@ -682,7 +858,11 @@ class PriorsReviewAnalyzer:
         statements: list[dict[str, Any]] = []
 
         def status_for(fid: str) -> str:
-            return "persisting" if fid in prev_ids else "new"
+            if fid in prev_ids:
+                return "persisting"
+            if fid in prev_resolved_ids:
+                return "regressed"
+            return "new"
 
         skill_sharers: dict[Path, list[PriorsAgentConfig]] = {}
         for sharer in agents:
@@ -1117,6 +1297,30 @@ class PriorsReviewAnalyzer:
         findings.extend(semantic_review.pop("_findings"))
         semantic_failed = semantic_review["status"] == "error"
 
+        classifier_triage, classifier_findings = self._run_classifier_triage(
+            statements=statements,
+            deterministic_findings=findings,
+            window_label=window_label,
+            status_for=status_for,
+        )
+        findings.extend(classifier_findings)
+
+        inv_bytes_by_path: dict[str, int] = {
+            str(item["path"]): int(item["bytes"]) for item in inventory
+        }
+
+        now_iso = iso(ts_now)
+        for f in findings:
+            prev_entry = prev_state.get(f["id"], {})
+            first_seen_str = str(prev_entry.get("first_seen") or now_iso)
+            try:
+                first_dt = parse_time(first_seen_str)
+                age_days = round(max(0.0, (ts_now - first_dt).total_seconds() / 86400.0), 2)
+            except Exception:
+                age_days = 0.0
+            f["first_seen"] = first_seen_str
+            f["age_days"] = age_days
+
         findings.sort(
             key=lambda f: (
                 -int(f["estimated_bytes_saved"]),
@@ -1126,11 +1330,85 @@ class PriorsReviewAnalyzer:
         )
 
         current_ids = [f["id"] for f in findings]
+        current_id_set = set(current_ids)
         # A failed semantic reviewer drops its findings; do not report those as fixed
         # and do not overwrite the saved state with a partial run.
-        fixed_ids = [] if semantic_failed else sorted(prev_ids - set(current_ids))
+        fixed_ids = [] if semantic_failed else sorted(prev_ids - current_id_set)
+
+        resolved_findings: list[dict[str, Any]] = []
+        next_lifecycle: dict[str, dict[str, Any]] = {}
+        for fid, entry in prev_state.items():
+            if entry.get("status") == "resolved" and fid not in current_id_set:
+                next_lifecycle[fid] = dict(entry)
+
+        for f in findings:
+            fpath = str(f.get("path") or "")
+            prev_entry = prev_state.get(f["id"], {})
+            baseline_bytes = prev_entry.get("baseline_bytes")
+            if baseline_bytes is None:
+                baseline_bytes = inv_bytes_by_path.get(fpath, int(f.get("estimated_bytes_saved", 0)))
+            next_lifecycle[f["id"]] = {
+                "first_seen": f["first_seen"],
+                "last_seen": now_iso,
+                "resolved_at": None,
+                "status": f["status"],
+                "check": f["check"],
+                "path": fpath,
+                "baseline_bytes": int(baseline_bytes),
+                "estimated_bytes_saved": int(f.get("estimated_bytes_saved", 0)),
+            }
+
+        for fid in fixed_ids:
+            prev_entry = prev_state.get(fid, {})
+            fpath = str(prev_entry.get("path") or "")
+            baseline_bytes = int(prev_entry.get("baseline_bytes") or 0)
+            est_saved = int(prev_entry.get("estimated_bytes_saved") or 0)
+            if fpath and fpath in inv_bytes_by_path:
+                realized = max(0, baseline_bytes - inv_bytes_by_path[fpath])
+                if realized == 0 and est_saved > 0:
+                    realized = est_saved
+            elif fpath:
+                p_obj = Path(fpath)
+                if p_obj.exists():
+                    realized = max(0, baseline_bytes - len(p_obj.read_bytes()))
+                    if realized == 0 and est_saved > 0:
+                        realized = est_saved
+                else:
+                    realized = baseline_bytes if baseline_bytes > 0 else est_saved
+            else:
+                realized = est_saved
+
+            first_seen_str = str(prev_entry.get("first_seen") or now_iso)
+            try:
+                age_days = round(max(0.0, (ts_now - parse_time(first_seen_str)).total_seconds() / 86400.0), 2)
+            except Exception:
+                age_days = 0.0
+
+            rec = {
+                "id": fid,
+                "check": str(prev_entry.get("check") or "unknown"),
+                "path": fpath,
+                "status": "resolved",
+                "first_seen": first_seen_str,
+                "resolved_at": now_iso,
+                "age_days": age_days,
+                "realized_bytes_saved": realized,
+            }
+            resolved_findings.append(rec)
+            next_lifecycle[fid] = {
+                "first_seen": first_seen_str,
+                "last_seen": str(prev_entry.get("last_seen") or now_iso),
+                "resolved_at": now_iso,
+                "status": "resolved",
+                "check": rec["check"],
+                "path": fpath,
+                "baseline_bytes": baseline_bytes,
+                "estimated_bytes_saved": est_saved,
+                "realized_bytes_saved": realized,
+            }
+
         if persist_state and not semantic_failed:
-            self._save_current_ids(current_ids)
+            self._save_current_state(current_ids, next_lifecycle)
 
         inventory.sort(key=lambda item: (-int(item["weighted_bytes"]), -int(item["bytes"]), item["path"]))
 
@@ -1148,6 +1426,7 @@ class PriorsReviewAnalyzer:
             "checklist": list(CHECKLIST_ITEMS),
             "deterministic_checks": list(DETERMINISTIC_CHECKS),
             "semantic_review": semantic_review,
+            **({"classifier_triage": classifier_triage} if self.classifier_adapter is not None else {}),
             "summary": {
                 "agents_reviewed": len(agent_summaries),
                 "files_scanned": len(inventory),
@@ -1159,6 +1438,9 @@ class PriorsReviewAnalyzer:
                 "recurring_corrections": len(recurring_corrections),
                 "total_findings": len(findings),
                 "fixed_since_last_run": len(fixed_ids),
+                "resolved_count": len(resolved_findings),
+                "regressed_count": sum(1 for f in findings if f.get("status") == "regressed"),
+                "realized_bytes_saved_total": sum(int(r["realized_bytes_saved"]) for r in resolved_findings),
                 "estimated_bytes_saved_total": sum(int(f["estimated_bytes_saved"]) for f in findings),
                 "findings_by_check": by_check,
             },
@@ -1168,5 +1450,6 @@ class PriorsReviewAnalyzer:
             "duplicates": duplicates,
             "recurring_corrections": recurring_corrections,
             "fixed_ids": fixed_ids,
+            "resolved_findings": resolved_findings,
             "findings": findings,
         }

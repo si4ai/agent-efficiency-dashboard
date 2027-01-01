@@ -85,6 +85,35 @@ def render_sessions_markdown(data: dict[str, Any], *, mermaid: bool = False) -> 
         f"- compaction_spike_ratio: {_n(th['compaction_spike_ratio'])}",
         f"- livelock_repeats: {_n(th['livelock_repeats'])}",
     ])
+    td = data.get("transcript_diagnostics")
+    if td and td.get("total_turns", 0) > 0:
+        ov = td["oversized_outputs"]
+        pb = td["poll_breakdown"]
+        lines.extend([
+            "",
+            "## transcript diagnostics",
+            "",
+            f"- normalized turns: {td['total_turns']} | failed: {td['failed_turns']} | true retry livelocks: {td['true_livelock_count']}",
+            f"- oversized outputs (>= {ov['threshold_chars']} chars): {ov['oversized_count']} ({ov['oversized_share'] * 100:.1f}% of result chars)",
+            f"- poll calls: {pb['total_poll_calls']}/{pb['total_tool_calls']} ({pb['poll_share'] * 100:.1f}%)",
+        ])
+        if td.get("top_failure_signatures"):
+            lines.extend(["", "| tool | cmd_norm | err_sig | count |", "|---|---|---|---:|"])
+            for sig in td["top_failure_signatures"][:5]:
+                lines.append(
+                    f"| {_cell(sig['tool'])} | {_cell(sig['cmd_norm'])} | {_cell(sig['err_sig'])} | {sig['count']} |"
+                )
+    hb = data.get("harness_behavior")
+    if hb and hb.get("sessions_analyzed", 0) > 0:
+        tax = hb["static_context_tax"]
+        share_s = f"{tax['static_context_share'] * 100:.1f}%" if tax["static_context_share"] is not None else "N/A"
+        lines.extend([
+            "",
+            "## harness behavior",
+            "",
+            f"- compaction events: {hb['compaction_events']} (source: {hb['compaction_source']}) | idle gaps: {hb['idle_gaps']}",
+            f"- static-context tax: {tax['static_context_bytes'] if tax['static_context_bytes'] is not None else '-'} bytes (share: {share_s})",
+        ])
     if data.get("usage_coverage") == "partial":
         lines.extend(["", f"- usage coverage: partial ({data['sessions_with_usage']} of {data['sessions_scanned']} sessions carry usage)"])
     if data.get("warnings"):

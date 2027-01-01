@@ -75,6 +75,194 @@ def _next_cursor(cursor: dict[str, Any] | None, key: str, timestamps: list[datet
         out[key] = iso(max(timestamps))
     return out
 
+import re
+from pathlib import Path
+from typing import Sequence
+
+from agent_efficiency_dashboard.adapters.classifier import (
+    ClassificationItem,
+    ClassifierAdapter,
+    classify_with_fallback,
+)
+
+CI_FAILURE_CLASSES = (
+    "none",
+    "code_failure",
+    "infra_flake",
+    "rate_limit",
+    "cancelled",
+    "unknown",
+)
+VALID_NON_NONE_FAILURE_CLASSES = (
+    "code_failure",
+    "infra_flake",
+    "rate_limit",
+    "cancelled",
+)
+
+_RATE_LIMIT_RE = re.compile(
+    r"rate[-\s_]*limit|too many requests|\bhttp\s*429\b|\b429\b|secondary rate limit|api limit exceeded",
+    re.IGNORECASE,
+)
+_INFRA_FLAKE_RE = re.compile(
+    r"runner\s+(lost|shutdown|disconnected|acquisition)|failed to acquire runner|"
+    r"connection reset|broken pipe|tls handshake timeout|network unreachable|"
+    r"\b502\s+bad gateway\b|\b503\s+service unavailable\b|\b504\s+gateway timeout\b|"
+    r"timed?\s*out waiting for runner|infrastructure error|ephemeral runner",
+    re.IGNORECASE,
+)
+_CODE_FAILURE_RE = re.compile(
+    r"assertionerror|traceback \(most recent call last\)|pytest|failed\s+test|"
+    r"syntaxerror|typeerror|importerror|nameerror|compile\s+error|build\s+failed|"
+    r"\bruff\b|\bmypy\b|\bflake8\b|\beslint\b|npm\s+err|cargo\s+test|go\s+test|"
+    r"process completed with exit code [1-9]\d*",
+    re.IGNORECASE,
+)
+
+
+def classify_ci_failure_deterministic(conclusion: str, log_text: str = "") -> str:
+    """deterministic first-pass CI failure classifier (fast, exact matches first)."""
+    conc = str(conclusion or "").strip().lower()
+    if conc in ("success", "skipped", "neutral"):
+        return "none"
+    if conc == "cancelled":
+        return "cancelled"
+    text = str(log_text or "")
+    if _RATE_LIMIT_RE.search(text):
+        return "rate_limit"
+    if conc == "timed_out" or _INFRA_FLAKE_RE.search(text):
+        return "infra_flake"
+    if _CODE_FAILURE_RE.search(text):
+        return "code_failure"
+    return "unknown"
+
+
+def _matches_reused_or_skipped(
+    run: dict[str, Any],
+    conclusion: str,
+    reused_conclusions: Sequence[str],
+    reused_patterns: Sequence[str],
+) -> bool:
+    if conclusion in {c.lower() for c in reused_conclusions}:
+        return True
+    if not reused_patterns:
+        return False
+    haystacks = [
+        str(run.get("name") or ""),
+        str(run.get("display_title") or ""),
+        str(run.get("conclusion_detail") or ""),
+    ]
+    jobs = run.get("jobs")
+    if isinstance(jobs, list):
+        for job in jobs:
+            if isinstance(job, dict):
+                haystacks.append(str(job.get("name") or ""))
+                haystacks.append(str(job.get("conclusion") or ""))
+                steps = job.get("steps")
+                if isinstance(steps, list):
+                    for step in steps:
+                        if isinstance(step, dict):
+                            haystacks.append(str(step.get("name") or ""))
+    joined = "\n".join(haystacks)
+    for pat in reused_patterns:
+        if not pat:
+            continue
+        if re.search(pat, joined, re.IGNORECASE):
+            return True
+    return False
+
+
+def _extract_failure_excerpt(run: dict[str, Any]) -> str:
+    parts: list[str] = []
+    for key in ("failure_excerpt", "log_excerpt", "error_message", "conclusion_detail", "display_title"):
+        val = run.get(key)
+        if val:
+            parts.append(str(val))
+    jobs = run.get("jobs")
+    if isinstance(jobs, list):
+        for job in jobs:
+            if isinstance(job, dict) and str(job.get("conclusion") or "").lower() in ("failure", "timed_out", "cancelled"):
+                parts.append(str(job.get("name") or ""))
+                if job.get("error"):
+                    parts.append(str(job.get("error")))
+    return "\n".join(p for p in parts if p)
+
+
+def classify_ci_run(
+    record: CiRunRecord,
+    *,
+    log_text: str = "",
+    classifier: ClassifierAdapter | None = None,
+    classifier_mode: str = "shadow",
+    candidate_log_path: str | Path | None = None,
+) -> CiRunRecord:
+    """classify a CiRunRecord using deterministic rules first, then optional 3-way classifier.
+
+    - deterministic rules always run first.
+    - unresolved ('unknown') runs optionally route through the 3-way ClassifierAdapter.
+    - in 'active' mode, 'accept' with a valid failure class adopts that label; 'grey'
+      flags dims['needs_triage'] = 'true'.
+    - in 'shadow' mode (default), failure_class stays deterministic while verdict/label/confidence
+      are recorded and candidates are logged (fail-open, non-blocking).
+    - when classifier is None or classifier_mode == 'off', unresolved runs stay 'unknown'.
+    """
+    base_class = record.failure_class.strip().lower()
+    if not base_class or base_class == "unknown":
+        base_class = classify_ci_failure_deterministic(record.conclusion, log_text)
+
+    dims = dict(record.dims)
+    final_class = base_class
+
+    if (
+        base_class == "unknown"
+        and classifier is not None
+        and classifier_mode in ("shadow", "active")
+    ):
+        item = ClassificationItem(
+            item_id=record.id,
+            domain="ci_failure_class",
+            text=log_text or f"{record.workflow} {record.branch} {record.conclusion}",
+            features={
+                "workflow": record.workflow,
+                "branch": record.branch,
+                "conclusion": record.conclusion,
+                "duration_s": record.duration_s,
+                "queue_wait_s": record.queue_wait_s,
+            },
+            status_quo_label="unknown",
+        )
+        res = classify_with_fallback(
+            classifier,
+            [item],
+            candidate_log_path=candidate_log_path,
+        )[0]
+        dims["classifier_verdict"] = res.verdict
+        dims["classifier_label"] = res.label
+        dims["classifier_confidence"] = f"{res.confidence:.4f}"
+        if res.verdict == "grey":
+            dims["needs_triage"] = "true"
+        elif (
+            classifier_mode == "active"
+            and res.verdict == "accept"
+            and res.label in VALID_NON_NONE_FAILURE_CLASSES
+        ):
+            final_class = res.label
+
+    if final_class == record.failure_class and dims == record.dims:
+        return record
+    return CiRunRecord(
+        id=record.id,
+        ts=record.ts,
+        project=record.project,
+        workflow=record.workflow,
+        branch=record.branch,
+        conclusion=record.conclusion,
+        duration_s=record.duration_s,
+        queue_wait_s=record.queue_wait_s,
+        reused_or_skipped=record.reused_or_skipped,
+        failure_class=final_class,
+        dims=dims,
+    )
 
 class GitHubForgeAdapter(BaseForgeAdapter):
     """generic GitHub forge adapter implementing ForgeAdapter."""
@@ -87,10 +275,20 @@ class GitHubForgeAdapter(BaseForgeAdapter):
         *,
         fetcher: ApiFetcher | None = None,
         per_page: int = 100,
+        reused_patterns: Sequence[str] = (),
+        reused_conclusions: Sequence[str] = ("skipped", "neutral"),
+        classifier: ClassifierAdapter | None = None,
+        classifier_mode: str = "shadow",
+        candidate_log_path: str | Path | None = None,
     ) -> None:
         self.repo = repo.strip()
         self._fetcher: ApiFetcher = fetcher or _default_github_fetcher
         self.per_page = max(1, min(100, int(per_page)))
+        self.reused_patterns = tuple(str(p) for p in reused_patterns if str(p).strip())
+        self.reused_conclusions = tuple(str(c).lower() for c in reused_conclusions if str(c).strip())
+        self.classifier = classifier
+        self.classifier_mode = classifier_mode
+        self.candidate_log_path = candidate_log_path
 
     def _resolve_repo(self, project: str) -> str:
         repo = self.repo or project
@@ -251,22 +449,30 @@ class GitHubForgeAdapter(BaseForgeAdapter):
                 else 0.0
             )
             conclusion = str(run.get("conclusion") or run.get("status") or "unknown").lower()
-            records.append(
-                CiRunRecord(
-                    id=f"gh:run:{repo}:{run.get('id')}",
-                    ts=updated_at,
-                    project=project,
-                    workflow=str(run.get("name") or "ci"),
-                    branch=str(run.get("head_branch") or "unknown"),
-                    conclusion=conclusion,
-                    duration_s=round(duration_s, 3),
-                    queue_wait_s=round(queue_wait_s, 3),
-                    reused_or_skipped=conclusion == "skipped",
-                    failure_class="none" if conclusion == "success" else (
-                        "cancelled" if conclusion == "cancelled" else "unknown"
-                    ),
-                    dims={"repo": repo},
-                )
+            reused = _matches_reused_or_skipped(
+                run, conclusion, self.reused_conclusions, self.reused_patterns
             )
+            excerpt = _extract_failure_excerpt(run)
+            base_rec = CiRunRecord(
+                id=f"gh:run:{repo}:{run.get('id')}",
+                ts=updated_at,
+                project=project,
+                workflow=str(run.get("name") or "ci"),
+                branch=str(run.get("head_branch") or "unknown"),
+                conclusion=conclusion,
+                duration_s=round(duration_s, 3),
+                queue_wait_s=round(queue_wait_s, 3),
+                reused_or_skipped=reused,
+                failure_class="unknown",
+                dims={"repo": repo},
+            )
+            classified = classify_ci_run(
+                base_rec,
+                log_text=excerpt,
+                classifier=self.classifier,
+                classifier_mode=self.classifier_mode,
+                candidate_log_path=self.candidate_log_path,
+            )
+            records.append(classified)
             seen_ts.append(updated_at)
         return ForgeBatch(records=records, cursor=_next_cursor(cursor, "ci_watermark", seen_ts))
