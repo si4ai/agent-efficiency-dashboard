@@ -184,7 +184,7 @@ def test_priors_shadow_logs_proxy_rows_without_changing_output(
     monkeypatch.setattr(shadow, "encode_with_sentence_transformer", lambda m, t: _stub_encoder(384 if "small" in m else 768)(t))
     monkeypatch.setattr(candidates, "encode_with_sentence_transformer", lambda m, t: _stub_encoder(384 if "small" in m else 768)(t))
     cfg, data_dir = _priors_fixture(tmp_path)
-    assert main(["priors-review", "--config", str(cfg), "--data-dir", str(data_dir), "--json"]) == 0
+    assert main(["priors-review", "--config", str(cfg), "--data-dir", str(data_dir), "--json", "--classifier-mode", "off"]) == 0
     baseline = capsys.readouterr().out
     assert not (data_dir / "shadow").exists()
     assert main([

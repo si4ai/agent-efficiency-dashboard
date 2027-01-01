@@ -187,8 +187,13 @@ def compute_cost_per_outcome(
     transcript_sessions = 0
     transcript_sessions_with_usage = 0
     undated_usage_turns = 0
+    schema: dict[str, Any] | None = None
     if not history_spend_points and transcripts:
         traces, trace_warnings = load_traces(config, project=project)
+        from agent_efficiency_dashboard.analysis.shadow_candidate_inputs import load_sessions
+        from agent_efficiency_dashboard.analysis.transcript_schema import diagnose_transcripts
+
+        schema = diagnose_transcripts(load_sessions(config, project=project))
         warnings.extend(w for w in trace_warnings if "no transcripts found" not in w)
         cfg = config.sessions
         for trace in traces:
@@ -220,6 +225,8 @@ def compute_cost_per_outcome(
             f"{undated_usage_turns} usage turns have no timestamp and were left out of the --since window"
         )
 
+    if schema is not None and spend_source != "transcripts":
+        warnings.extend(m for m in schema["messages"] if m not in warnings)
     spend_available = spend_source != "none"
     if not spend_available:
         warnings.append(
@@ -279,4 +286,5 @@ def compute_cost_per_outcome(
             "totals divide all recorded spend by all recorded outcomes",
         ],
         "warnings": warnings,
+        "schema_diagnostics": schema,
     }

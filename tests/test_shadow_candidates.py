@@ -197,7 +197,7 @@ def test_sessions_shadow_logs_candidates_without_changing_output(
     )
     transcript = _session_fixture(tmp_path)
     data_dir = tmp_path / "data"
-    rc = main(["sessions", "--transcript", str(transcript), "--data-dir", str(data_dir), "--json"])
+    rc = main(["sessions", "--transcript", str(transcript), "--data-dir", str(data_dir), "--json", "--classifier-mode", "off"])
     assert rc == 0
     baseline = capsys.readouterr()
     assert not (data_dir / "shadow").exists()

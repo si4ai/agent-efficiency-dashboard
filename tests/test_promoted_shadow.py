@@ -350,7 +350,7 @@ def test_sessions_shadow_rework_rows_keep_output_and_exit_code(
     transcript = _session_fixture(tmp_path)
     data_dir = tmp_path / "data"
     base_args = ["sessions", "--transcript", str(transcript), "--data-dir", str(data_dir), "--json"]
-    assert main(base_args) == 0
+    assert main(base_args + ["--classifier-mode", "off"]) == 0
     baseline = capsys.readouterr()
     assert not (data_dir / "shadow").exists()
     assert main(base_args + ["--classifier-mode", "shadow"]) == 0
@@ -374,7 +374,7 @@ def test_priors_shadow_dup_rows_keep_output_and_exit_code(
     _patch_encoder(monkeypatch, (lambda m, t: stub(t)) if mode == "dense" else (lambda m, t: _boom(t)))
     cfg, data_dir = _priors_fixture(tmp_path)
     base_args = ["priors-review", "--config", str(cfg), "--data-dir", str(data_dir), "--json"]
-    assert main(base_args) == 0
+    assert main(base_args + ["--classifier-mode", "off"]) == 0
     baseline = capsys.readouterr().out
     assert not (data_dir / "shadow").exists()
     assert main(base_args + ["--classifier-mode", "shadow"]) == 0
