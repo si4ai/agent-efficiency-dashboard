@@ -504,11 +504,13 @@ class PriorsReviewAnalyzer:
     ) -> None:
         self.config = config
         self.semantic_reviewer = semantic_reviewer or build_semantic_reviewer(config.priors.semantic_reviewer)
-        self.classifier_adapter = (
-            classifier_adapter
-            if classifier_adapter is not None
-            else build_classifier_from_spec(config.classifier.to_spec())
-        )
+        self.classifier_adapter = classifier_adapter
+        if self.classifier_adapter is None:
+            try:
+                self.classifier_adapter = build_classifier_from_spec(config.classifier.to_spec())
+            except Exception:
+                # optional classifier loading is fail-open.
+                self.classifier_adapter = None
         self.classifier_mode = classifier_mode or config.classifier.mode
         self.candidate_log_path: str | Path | None = (
             candidate_log_path

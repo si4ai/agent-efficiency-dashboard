@@ -619,7 +619,7 @@ def _run(args: argparse.Namespace) -> int:
         if default_cli_file.exists():
             t_paths.append(str(default_cli_file))
         cli_events, cli_dupes, cli_warns = load_cli_events(
-            t_paths, agent=args.project, include_env=bool(t_paths)
+            t_paths, agent=args.project, include_env=True
         )
         if cli_events:
             groups = [
@@ -925,6 +925,21 @@ def _run(args: argparse.Namespace) -> int:
                         command="ingest",
                     )
 
+        ci_classifier: Any = None
+        ci_load_warnings: list[str] = []
+        if (
+            any(s.record_kind == "ci_run" for s in sources)
+            and config.classifier.mode in ("shadow", "active")
+        ):
+            from agent_efficiency_dashboard.adapters.classifier import build_classifier_from_spec
+
+            try:
+                ci_classifier = build_classifier_from_spec(config.classifier.to_spec())
+            except Exception as exc:
+                ci_load_warnings.append(
+                    f"classifier unavailable ({type(exc).__name__}); using deterministic classification"
+                )
+
         per_source: list[dict[str, Any]] = []
         total_added = 0
         total_dupes = 0
@@ -938,7 +953,14 @@ def _run(args: argparse.Namespace) -> int:
             out_path = Path(out_name) if Path(out_name).is_absolute() else (data_dir / out_name)
 
             if src.type == "github":
-                adapter = GitHubForgeAdapter(repo=src.repo or src.project)
+                adapter = GitHubForgeAdapter(
+                    repo=src.repo or src.project,
+                    reused_patterns=config.ci.reused_patterns,
+                    reused_conclusions=config.ci.reused_conclusions,
+                    classifier=ci_classifier,
+                    classifier_mode=config.classifier.mode,
+                    candidate_log_path=config.classifier.candidate_log or None,
+                )
                 ledger = DedupeLedger(cursor)
                 if src.record_kind == "ci_run":
                     batch = adapter.fetch_ci_runs(src.project, cursor=cursor)
@@ -956,6 +978,8 @@ def _run(args: argparse.Namespace) -> int:
                 ingest_state[src.name] = next_cur
                 parse_errors = 0
                 warns = list(batch.warnings)
+                if src.record_kind == "ci_run":
+                    warns.extend(ci_load_warnings)
             else:
                 if src.type == "regex":
                     ing = RegexLogIngestAdapter(
@@ -992,11 +1016,44 @@ def _run(args: argparse.Namespace) -> int:
                     ing = JsonlIngestAdapter(record_kind=src.record_kind)
                     target = src.path
                 res = ing.ingest(target, cursor=cursor)
-                added = append_jsonl_records(out_path, res.records)
+                records = res.records
+                if src.record_kind == "ci_run":
+                    from dataclasses import replace
+
+                    from agent_efficiency_dashboard.adapters.github_forge import (
+                        apply_ci_reuse,
+                        classify_ci_run,
+                    )
+                    from agent_efficiency_dashboard.config import CiConfig
+                    from agent_efficiency_dashboard.schemas.records import CiRunRecord
+
+                    custom_reuse = (
+                        config.ci.reused_patterns != CiConfig.reused_patterns
+                        or config.ci.reused_conclusions != CiConfig.reused_conclusions
+                    )
+                    processed = []
+                    for rec in records:
+                        if isinstance(rec, CiRunRecord):
+                            if custom_reuse and not rec.reused_or_skipped and apply_ci_reuse(
+                                rec, config.ci.reused_conclusions, config.ci.reused_patterns
+                            ):
+                                rec = replace(rec, reused_or_skipped=True)
+                            if ci_classifier is not None and "classifier_verdict" not in rec.dims:
+                                rec = classify_ci_run(
+                                    rec,
+                                    classifier=ci_classifier,
+                                    classifier_mode=config.classifier.mode,
+                                    candidate_log_path=config.classifier.candidate_log or None,
+                                )
+                        processed.append(rec)
+                    records = processed
+                added = append_jsonl_records(out_path, records)
                 ingest_state[src.name] = res.cursor
                 skipped = res.skipped_duplicates
                 parse_errors = res.parse_errors
                 warns = list(res.warnings)
+                if src.record_kind == "ci_run":
+                    warns.extend(ci_load_warnings)
 
             total_added += added
             total_dupes += skipped
@@ -1088,7 +1145,7 @@ def _run(args: argparse.Namespace) -> int:
         if default_cli_file.exists():
             t_paths.append(str(default_cli_file))
         cli_events, cli_dupes, cli_warns = load_cli_events(
-            t_paths, agent=args.project, include_env=bool(t_paths)
+            t_paths, agent=args.project, include_env=True
         )
         if cli_events:
             groups = [

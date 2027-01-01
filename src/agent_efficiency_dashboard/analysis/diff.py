@@ -129,7 +129,7 @@ class BeforeAfterDiffAnalyzer(Analyzer):
             default_cli_file = self.config.data_dir / "cli_events.jsonl"
             if default_cli_file.exists():
                 t_paths.append(str(default_cli_file))
-            events, _, _ = load_cli_events(t_paths, agent=project, include_env=bool(t_paths))
+            events, _, _ = load_cli_events(t_paths, agent=project, include_env=True)
             if events:
                 groups = [
                     AdoptionGroup(name=g.name, preferred=g.preferred, raw=g.raw, agent=g.agent)
